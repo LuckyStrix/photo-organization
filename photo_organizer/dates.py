@@ -164,11 +164,8 @@ def _years(first, last):
     return guess and replace(guess, until=datetime(last, 12, 31, 23, 59, 59))
 
 
-def parse_folder(name, month_is_sure=False):
-    """(date guess or None, the name with its date removed).
-
-    month_is_sure: read "2003-04" as April 2003, when something else rules out "2003 to 2004".
-    """
+def parse_folder(name):
+    """(date guess or None, the name with its date removed)."""
     if _OPEN_ENDED.search(name):
         return None, _tidy(name)
     if m := _RANGE.search(name):
@@ -192,7 +189,7 @@ def parse_folder(name, month_is_sure=False):
             guess = _make("folder", DAY if day else MONTH if month else YEAR, year, month or 1, day or 1)
             if not guess:
                 continue
-            if month and not day and not month_is_sure and int(month) == (int(year) + 1) % 100:
+            if month and not day and int(month) == (int(year) + 1) % 100:
                 guess = _years(year, int(year) + 1)  # "2003-04" is April 2003, or a school year, or a winter
             elif _MORE_DAYS.search(name[:m.start()] + "@" + name[m.end():]):
                 guess = _make("folder", YEAR, year)  # "June-August 2009", "14-20 June 2009"
@@ -305,9 +302,9 @@ def resolve(name, folders, meta, mtime, takeout=None, clock_fixes=(), flag_confl
     from_folders = [(guess, folder) for folder in folders if dates_photos(folder) and (guess := parse_folder(folder)[0])
                     and not (takeout and re.fullmatch(r"photos from \d{4}", folder, re.I))]  # Google's own sorting
     folder_guess, folder = from_folders[0] if from_folders else (None, None)
-    if folder_guess and folder_guess.until and any(g.precision == YEAR and not g.until and g.when.year == folder_guess.when.year
-                                                   for g, _ in from_folders[1:]):
-        folder_guess = parse_folder(folder, month_is_sure=True)[0]  # "2003/2003-04 Town" is April
+    # "2003/2003-04 Town" could be April 2003 or 2003 to 2004, so a photo from 2004 is worth asking about.
+    outer_year = next((g for g, _ in from_folders[1:] if folder_guess.until and g.precision == YEAR and not g.until
+                       and g.when.year == folder_guess.when.year), None)
     folder_problem = None
     if folder_guess and folder_guess.until:
         folder_problem = f"The folder “{folder}” could mean anything from {folder_guess.describe()}."
@@ -330,6 +327,9 @@ def resolve(name, folders, meta, mtime, takeout=None, clock_fixes=(), flag_confl
             if other and other is not best and far_apart(best, other, slack):
                 first = places.get(best.source, "the photo")
                 return f"{first[0].upper()}{first[1:]} says {best.describe()}, but {places[other.source]} says {other.describe()}."
+        if outer_year and best is not folder_guess and far_apart(best, outer_year, FOLDER_SLACK):
+            return (f"This says {best.describe()}. It's in the folder “{folder}”, inside a folder for {outer_year.describe()}. "
+                    f"That name could mean one month, or {folder_guess.describe()}.")
         return None
 
     if "Unread" in meta:

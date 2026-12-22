@@ -159,6 +159,16 @@ class Resolving(unittest.TestCase):
         # Someone already corrected this one.
         self.assertIsNone(resolve(taken="1985:06:01 10:00:00", meta={"Make": "EPSON"})[1])
 
+    def test_month_or_two_years(self):
+        folders = ["2003-04 Town", "2003"]
+        for taken in ("2003:04:10 10:00:00", "2003:11:10 10:00:00"):  # fits either meaning, or the outer folder
+            self.assertIsNone(resolve("a.jpg", folders, taken)[1])
+        guess, problem = resolve("a.jpg", folders, "2004:03:12 10:00:00")
+        self.assertEqual(guess.when.year, 2004)
+        self.assertIn("could mean one month, or 2003 to 2004", problem)
+        self.assertIsNone(resolve("a.jpg", ["2003-04 Town"], "2004:03:12 10:00:00")[1])
+        self.assertIsNotNone(resolve("a.jpg", folders)[1])  # no date inside, so never picked silently
+
     def test_scan_whose_other_clues_disagree(self):
         meta = {"Model": "MX100 series"}
         self.assertIn("file name says 2013", resolve("last day 2013.jpg", ["1957 Tractor", "2003"], "2019:02:03 10:00:00", meta=meta)[1])

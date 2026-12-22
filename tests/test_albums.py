@@ -208,7 +208,7 @@ class Reporting(LibraryTest):
         scan.accept_dates(self.library, [r["id"] for r in self.library.db.execute("SELECT id FROM files")])
         self.assertEqual(titles(), "")  # never question what the user has confirmed
 
-    def test_month_in_a_year_folder_is_a_month(self):
+    def test_unclear_folder_date_is_asked_about(self):
         self.add("2003/2003-04 Town/a.jpg", taken="2004:03:12 10:00:00")
         self.assertEqual(len(self.scan().waiting), 1)
         [album] = albums.albums(self.library)

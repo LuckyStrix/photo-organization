@@ -6,7 +6,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from . import organize, plan, report, scan
+from . import albums, organize, plan, report, scan
 from .library import Library, UserError
 from .settings import LAYOUTS
 
@@ -26,16 +26,39 @@ def cmd_scan(library, args):
         print(f"{row['n']:6} left out ({row['reason']})")
 
 
-def cmd_events(library, args):
-    known = {event["path"]: event["label"] for event in plan.suggest_events(library)}
-    for folder in args.choose:
-        path = str(Path(folder).expanduser().resolve())
-        if path not in known:
-            raise UserError(f"{folder} isn't in the list of possible events.")
-        plan.choose_event(library, path, known[path])
-    for event in plan.suggest_events(library):
-        print(f"[{'x' if event['chosen'] else ' '}] {event['label']}: {event['photos']} files, "
-              f"{event['first']} to {event['last']}\n      {event['path']}")
+def cmd_albums(library, args):
+    type = albums.SUBJECT if args.subject else albums.EVENT if args.event else None
+    by_year = False if args.one_folder else True if args.by_year else None
+    if args.add or args.remove:
+        known = {c["path"]: c for c in albums.candidates(library)}
+        folders = [str(Path(folder).expanduser().resolve()) for folder in args.add or args.remove]
+        for folder in folders:
+            if folder not in known:
+                raise UserError(f"{folder} isn't in the list of folders that could be albums.")
+        if args.remove:
+            albums.assign(library, folders, None)
+        elif args.number:
+            albums.assign(library, folders, args.number)
+        else:
+            args.number = albums.create(library, folders, args.name or known[folders[0]]["label"])
+    changes = {"name": args.name, "type": type, "by_year": by_year}
+    if any(value is not None for value in changes.values()):
+        if not args.number:
+            raise UserError("Say which album to change, with its number.")
+        albums.edit(library, args.number, **changes)
+
+    found = albums.candidates(library)
+    print("Albums")
+    for album in albums.albums(library):
+        filed = "" if album["type"] == albums.EVENT else ", inside each year" if album["by_year"] else ", one folder for all years"
+        print(f"{album['id']:4} {album['name']}  ({album['type']}{filed})")
+        for folder in album["folders"]:
+            print(f"       {folder}")
+    print("\nOther folders that could be albums")
+    for c in found:
+        if not c["album_id"]:
+            span = f", {c['first']} to {c['last']}" if c["first"] else ""
+            print(f"     {c['label']}: {c['photos']} files{span}\n       {c['path']}")
 
 
 def cmd_dates(library, args):
@@ -162,7 +185,18 @@ def main(argv=None):
         return sub
 
     command("scan", cmd_scan, "look for photos").add_argument("folders", nargs="*", help="messy folders to add")
-    command("events", cmd_events, "list possible events").add_argument("--choose", nargs="+", default=[], metavar="FOLDER")
+    sub = command("albums", cmd_albums, "list albums, or make and change them")
+    sub.add_argument("number", nargs="?", type=int, help="the album to change, or to add folders to")
+    group = sub.add_mutually_exclusive_group()
+    group.add_argument("--add", nargs="+", metavar="FOLDER", help="put folders in an album (a new one, unless you give a number)")
+    group.add_argument("--remove", nargs="+", metavar="FOLDER", help="these folders aren't an album")
+    sub.add_argument("--name")
+    group = sub.add_mutually_exclusive_group()
+    group.add_argument("--event", action="store_true", help="filed by date")
+    group.add_argument("--subject", action="store_true", help="filed by name, such as a car or a pet")
+    group = sub.add_mutually_exclusive_group()
+    group.add_argument("--by-year", action="store_true", help="file a subject inside each year")
+    group.add_argument("--one-folder", action="store_true", help="keep a subject together across all years")
     sub = command("dates", cmd_dates, "list photos whose date needs checking, or set one")
     sub.add_argument("which", nargs="?", help="a photo's number, or a folder to answer for everything waiting in it")
     sub.add_argument("--all", action="store_true", help="list every photo")

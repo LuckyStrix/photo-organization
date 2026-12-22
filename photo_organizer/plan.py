@@ -9,6 +9,7 @@ from datetime import datetime
 from pathlib import Path
 
 from . import dates
+from .albums import EVENT
 from .files import os_path, safe_name
 
 
@@ -18,7 +19,7 @@ class Item:
     dest: str        # relative to the library, with forward slashes
     lead: dict       # the photo whose date it uses (often itself)
     lead_hash: str | None  # set for sidecars only
-    event: str | None = None
+    event_id: int | None = None  # set when it goes in an event's folder
 
 
 @dataclass
@@ -37,44 +38,6 @@ class Plan:
         return sum(item.file["size"] for item in self.items)
 
 
-# --- Events ----------------------------------------------------------------
-
-def suggest_events(library):
-    """Old folders whose names mean something, for the user to tick the real events."""
-    chosen = {row["path"] for row in library.db.execute("SELECT path FROM events")}
-    found = defaultdict(list)
-    for row in library.db.execute("SELECT source, path, date, date_problem FROM files WHERE present AND kind != 'sidecar'"):
-        folder, source = Path(row["path"]).parent, Path(row["source"])
-        found[str(folder)].append(row)
-        while folder != source:  # "Beach Trip/2009-06-14/IMG_1.JPG" belongs to the beach trip too
-            folder = folder.parent
-            if folder != source:
-                found[str(folder)].append(row)
-    result = []
-    for folder, rows in sorted(found.items()):
-        if label := dates.folder_label(Path(folder).name):
-            known = sorted(r["date"] for r in rows if r["date"] and not r["date_problem"])
-            named = dates.parse_folder(Path(folder).name)[0]
-            if named and named.precision == dates.YEAR and known and \
-                    not any(date[:4] == str(named.when.year) for date in known):
-                label = Path(folder).name  # the year isn't when these were taken, so it's part of the name
-            result.append({"path": folder, "label": label, "photos": len(rows), "chosen": folder in chosen,
-                           "first": known[0][:10] if known else None, "last": known[-1][:10] if known else None})
-    return result
-
-
-def choose_event(library, folder, label=None):
-    label = label or dates.folder_label(Path(folder).name) or Path(folder).name
-    with library.db as db:
-        db.execute("INSERT INTO events (path, label) VALUES (?, ?) "
-                   "ON CONFLICT (path) DO UPDATE SET label = excluded.label", (str(folder), label))
-
-
-def unchoose_event(library, folder):
-    with library.db as db:
-        db.execute("DELETE FROM events WHERE path = ?", (str(folder),))
-
-
 # --- Plan ------------------------------------------------------------------
 
 def make_plan(library):
@@ -82,10 +45,14 @@ def make_plan(library):
     plan = Plan()
     rows = [dict(r) for r in db.execute("SELECT * FROM files WHERE present AND hash IS NOT NULL ORDER BY path")]
     by_id = {r["id"]: r for r in rows}
-    events = {r["path"]: dict(r) for r in db.execute("SELECT * FROM events")} if settings.layout == "events" else {}
+    albums, album_of = {}, {}
+    if settings.layout == "albums":
+        albums = {r["id"]: r for r in db.execute("SELECT * FROM albums")}
+        album_of = {r["path"]: r["album_id"] for r in db.execute("SELECT * FROM album_folders WHERE album_id IS NOT NULL")}
     media = [r for r in rows if r["kind"] != "sidecar"]
     for row in media:
-        row["event"] = next((str(p) for p in Path(row["path"]).parents if str(p) in events), None)
+        nearest = next((str(p) for p in Path(row["path"]).parents if str(p) in album_of), None)
+        row["album"] = albums[album_of[nearest]] if nearest else None
 
     # One copy of each identical photo.
     same = defaultdict(list)
@@ -122,7 +89,7 @@ def make_plan(library):
     done = db.execute("SELECT original_hash, lead_hash, dest FROM copies WHERE state = 'done'").fetchall()
     done_media = {r["original_hash"]: r["dest"] for r in done if not r["lead_hash"]}
     done_sidecars = {(r["lead_hash"], r["original_hash"]) for r in done if r["lead_hash"]}
-    event_folders = _event_folders(library, events, keepers.values())
+    event_folders = _event_folders(albums, keepers.values())
     names = _Names(library, [r["dest"] for r in done])
 
     for lead_hash, members in sorted(units.items(), key=lambda u: (keepers[u[0]]["date"] or "", keepers[u[0]]["path"])):
@@ -146,11 +113,13 @@ def make_plan(library):
         else:
             folder = _folder_for(lead, settings, event_folders)
             stem = _stem_for(lead, settings)
+        in_event = lead["album"] and event_folders.get(lead["album"]["id"]) == folder
+        event_id = lead["album"]["id"] if in_event else None
         endings = _endings(todo, lead)
         stem = names.claim(folder, stem, endings)
         for row, ending in zip(todo, endings):
             plan.items.append(Item(row, f"{folder}/{stem}{ending}", lead,
-                                   lead_hash if row["kind"] == "sidecar" else None, lead["event"]))
+                                   lead_hash if row["kind"] == "sidecar" else None, event_id))
     return plan
 
 
@@ -158,22 +127,20 @@ def _keep_order(row):
     """Of identical files, prefer the one whose location says the most."""
     path = Path(row["path"])
     looks_copied = bool(re.search(r"copy|\(\d+\)$", path.stem, re.I))
-    return (row["date_source"] != "user", bool(row["date_problem"]), row["event"] is None,
+    return (row["date_source"] != "user", bool(row["date_problem"]), row["album"] is None,
             row["lead_id"] is None and row["kind"] == "video", looks_copied, len(path.parts), row["path"])
 
 
-def _event_folders(library, events, rows):
-    """{event path: folder}. Once files were copied for an event, its folder stays the same."""
+def _event_folders(albums, rows):
+    """{album id: folder} for events. Once an event has photos in the library, its folder stays the same."""
     first = {}
     for row in rows:
-        if row["event"] and row["date"] and not row["date_problem"]:
-            best = first.get(row["event"])
+        if row["album"] and row["album"]["type"] == EVENT and row["date"] and not row["date_problem"]:
+            best = first.get(row["album"]["id"])
             if not best or _exactness(row) < _exactness(best):
-                first[row["event"]] = row
-    result = {path: event["folder"] for path, event in events.items() if event["folder"]}
-    for path, row in first.items():
-        result.setdefault(path, f"{_year(row)}/{_date_text(row)} {safe_name(events[path]['label'], 60)}")
-    return result
+                first[row["album"]["id"]] = row
+    return {id: albums[id]["folder"] or f"{_year(row)}/{_date_text(row)} {safe_name(albums[id]['name'], 60)}"
+            for id, row in first.items()}
 
 
 def _exactness(row):
@@ -194,9 +161,11 @@ def _date_text(row):
 def _folder_for(row, settings, event_folders):
     if not row["date"] or row["date_problem"]:
         return "Date Unknown"
-    if row["event"] in event_folders:
-        return event_folders[row["event"]]
-    year = _year(row)
+    year, album = _year(row), row["album"]
+    if album and album["type"] == EVENT:
+        return event_folders[album["id"]]
+    if album:
+        return f"{year if album['by_year'] else 'Subjects'}/{safe_name(album['name'], 60)}"
     if settings.layout == "year" or row["precision"] == dates.DECADE:
         return year
     if row["precision"] == dates.YEAR:

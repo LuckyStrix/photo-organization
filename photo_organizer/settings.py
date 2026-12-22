@@ -4,7 +4,7 @@ import json
 from dataclasses import asdict, dataclass, fields
 
 LAYOUTS = {
-    "events": "Events get their own folder, everything else goes by month",
+    "albums": "Albums get their own folder, everything else goes by month",
     "month": "One folder per month",
     "year": "One folder per year",
 }
@@ -12,7 +12,8 @@ LAYOUTS = {
 
 @dataclass
 class Settings:
-    layout: str = "events"
+    layout: str = "albums"
+    preselect_events: bool = True         # start with folders like "2009-06 Lake Trip" as event albums
     rename_files: bool = True             # 2009-06-14_153022.jpg instead of IMG_0412.JPG
     camera_in_names: bool = False         # adds the camera: 2009-06-14_153022_Canon.jpg
     save_dates_in_photos: bool = True     # write corrected dates into the copies
@@ -22,7 +23,7 @@ class Settings:
 
     def __post_init__(self):
         if self.layout not in LAYOUTS:
-            self.layout = "events"
+            self.layout = "albums"
 
 
 def load(db):

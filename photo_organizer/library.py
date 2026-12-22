@@ -1,5 +1,6 @@
 """A library: the tidy folder, plus the small database that remembers what was done."""
 
+import shutil
 import sqlite3
 from pathlib import Path
 
@@ -7,7 +8,7 @@ from . import settings as settings_module
 from .files import os_path
 
 DATA_FOLDER = ".photo-organizer"
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 SCHEMA = """
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -34,8 +35,16 @@ CREATE INDEX files_hash ON files(hash);
 -- Things the scan came across and did not include. Nothing is skipped silently.
 CREATE TABLE notices (source TEXT NOT NULL, path TEXT NOT NULL, reason TEXT NOT NULL, message TEXT NOT NULL);
 
--- Old folders the user says were real events.
-CREATE TABLE events (path TEXT PRIMARY KEY, label TEXT NOT NULL, folder TEXT);
+-- Named groups of photos that get their own folder. See albums.py.
+CREATE TABLE albums (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    type TEXT NOT NULL,                  -- event or subject
+    by_year INTEGER NOT NULL DEFAULT 1,  -- subjects: inside each year, or one folder for all years
+    folder TEXT                          -- events: where it is in the library, once something was copied
+);
+-- Which old folders make up each album. No album_id means the user said it isn't one.
+CREATE TABLE album_folders (path TEXT PRIMARY KEY, album_id INTEGER);
 
 -- "This camera's clock was wrong" fixes.
 CREATE TABLE clock_fixes (id INTEGER PRIMARY KEY, camera TEXT NOT NULL,
@@ -58,6 +67,18 @@ CREATE TABLE copies (
 CREATE INDEX copies_hash ON copies(original_hash);
 """
 
+# {version: what brings it to the next version}
+UPGRADES = {
+    1: """
+        CREATE TABLE albums (id INTEGER PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL,
+            by_year INTEGER NOT NULL DEFAULT 1, folder TEXT);
+        CREATE TABLE album_folders (path TEXT PRIMARY KEY, album_id INTEGER);
+        INSERT INTO albums (id, name, type, folder) SELECT rowid, label, 'event', folder FROM events;
+        INSERT INTO album_folders (path, album_id) SELECT path, rowid FROM events;
+        DROP TABLE events;
+    """,
+}
+
 
 class UserError(Exception):
     """A problem to show to the user as is."""
@@ -76,10 +97,12 @@ class Library:
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
         if version == 0:
             self.db.executescript(f"BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
-        elif version != SCHEMA_VERSION:
+        elif version > SCHEMA_VERSION:
             self.db.close()
-            raise UserError("This library was made by a different version of Photo Organizer. "
-                            "Please update the app.")
+            raise UserError("This library was made by a newer version of Photo Organizer. Please update the app.")
+        for old in range(version or SCHEMA_VERSION, SCHEMA_VERSION):
+            shutil.copy2(self.data / "library.db", self.data / f"library-before-v{old + 1}.db")
+            self.db.executescript(f"BEGIN; {UPGRADES[old]} PRAGMA user_version = {old + 1}; COMMIT;")
         self.settings = settings_module.load(self.db)
 
     def save_settings(self):

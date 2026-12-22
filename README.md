@@ -1,6 +1,6 @@
 # Photo Organizer
 
-Turns years of messy photo folders into one tidy library, sorted by date and event. It runs entirely on your own computer.
+Turns years of messy photo folders into one tidy library, sorted by date and album. It runs entirely on your own computer.
 
 ```
 Before                                        After
@@ -32,7 +32,7 @@ Then, from this folder (use `python` instead of `python3` on Windows):
 
 ```sh
 python3 -m photo_organizer ~/Tidy scan ~/MessyPhotos   # look; add more folders the same way
-python3 -m photo_organizer ~/Tidy events               # list possible events; --choose FOLDER to pick one
+python3 -m photo_organizer ~/Tidy albums               # see and change albums (explained below)
 python3 -m photo_organizer ~/Tidy dates                # photos whose date needs checking
 python3 -m photo_organizer ~/Tidy preview              # see the result before anything is copied
 python3 -m photo_organizer ~/Tidy copy
@@ -40,6 +40,25 @@ python3 -m photo_organizer ~/Tidy report               # explain what happened t
 python3 -m photo_organizer ~/Tidy check                # confirm everything arrived
 python3 -m photo_organizer ~/Tidy undo                 # remove the last batch of copies
 ```
+
+## Albums
+
+An album is a named group of photos with its own folder. There are two types:
+
+| Type | For | Goes in |
+|---|---|---|
+| Event | A trip, a birthday | `2009/2009-06-14 Lake Trip` |
+| Subject | A car, a pet, a craft | `2009/Red Tractor`, or `Subjects/Red Tractor` to keep every year together |
+
+Folders with a date and a name, like "2009-06 Lake Trip", start as events. You choose the rest:
+
+```sh
+python3 -m photo_organizer ~/Tidy albums --add "~/MessyPhotos/Tractor" "~/MessyPhotos/Old tractor" --name "Red Tractor" --subject
+python3 -m photo_organizer ~/Tidy albums 3 --one-folder             # change album 3: also --by-year, --event, --subject, --name
+python3 -m photo_organizer ~/Tidy albums --remove "~/MessyPhotos/2009 Misc"   # not an album
+```
+
+Changing an album only affects photos copied afterwards. To refile ones already copied, `undo` and `copy` again.
 
 ## How dates are chosen
 
@@ -64,7 +83,8 @@ Change one with, for example, `settings rename_files=off`.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `layout` | `events` | `events` (chosen events, otherwise months), `month` or `year` |
+| `layout` | `albums` | `albums` (albums get a folder, the rest go by month), `month` or `year` |
+| `preselect_events` | on | Starts with dated, named folders already chosen as events |
 | `rename_files` | on | Names photos by date and time |
 | `camera_in_names` | off | Adds the camera to the name |
 | `save_dates_in_photos` | on | Writes corrected dates, and Google Takeout places and descriptions, into the copies |

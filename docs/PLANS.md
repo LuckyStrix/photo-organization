@@ -12,7 +12,7 @@ Designs for features that aren't built yet. Each is optional, works offline once
 4. Suggest groups of 15 or more photos, or those well above that person's normal photos per day.
 5. Let the user name, merge, split or ignore each one. Offer a starting name from the place and date.
 
-**Fits in:** `events` currently identifies an event by its old folder. It would also need a list of the files in each event. No new dependencies.
+**Fits in:** an album is currently made of old folders. It would also need to be able to list individual files. No new dependencies.
 
 **Risks:** cameras with different clocks split an event, so clock fixes should come first. The limits above are starting points to test on real collections.
 

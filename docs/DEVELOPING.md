@@ -15,6 +15,7 @@ scan.py ──> database ──> plan.py ──> organize.py
 | `library.py` | The tidy folder and its database (`.photo-organizer/library.db`). The schema is explained there. |
 | `scan.py` | Finds files, reads them, pairs ones that belong together, records dates |
 | `dates.py` | Date rules. Pure functions, so they're easy to test and extend |
+| `albums.py` | Events and subjects: named groups that get their own folder |
 | `plan.py` | Decides where everything goes, without touching any files |
 | `organize.py` | Carries out a plan, checks the result, undoes it |
 | `report.py` | Explains the result for every file, and points out odd ones |
@@ -37,4 +38,5 @@ scan.py ──> database ──> plan.py ──> organize.py
 - **Support a file type:** add its extension in `files.py`.
 - **Recognise a date format:** add a pattern in `dates.py` and an example in `tests/test_dates.py`.
 - **Add a setting:** add a field in `settings.py`. Unknown saved settings are ignored, so removing one is safe too.
-- **Change the database:** raise `SCHEMA_VERSION` and add an upgrade step in `Library`.
+- **Change the database:** change `SCHEMA`, raise `SCHEMA_VERSION`, and add a step to `UPGRADES` in `library.py`. The old database is backed up first.
+- **Add an album type:** add it in `albums.py`, and say where it goes in `plan._folder_for`.

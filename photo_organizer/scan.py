@@ -8,7 +8,7 @@ from collections import defaultdict
 from datetime import timedelta
 from pathlib import Path
 
-from . import dates, files
+from . import albums, dates, files
 from .exiftool import ExifTool
 from .library import UserError
 
@@ -232,6 +232,7 @@ def update_dates(library):
                         problem, row["id"]))
     with db:
         db.executemany("UPDATE files SET date = ?, precision = ?, date_source = ?, date_problem = ? WHERE id = ?", updates)
+    albums.preselect(library)
 
 
 def set_date(library, file_ids, when, precision):

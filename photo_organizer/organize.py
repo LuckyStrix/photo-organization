@@ -94,9 +94,9 @@ def _copy_one(library, run_id, item, takeout, exiftool):
         raise
     with db:
         db.execute("UPDATE copies SET state = 'done' WHERE id = ?", (copy_id,))
-        if item.event:
-            db.execute("UPDATE events SET folder = ? WHERE path = ? AND folder IS NULL",
-                       (item.dest.rpartition("/")[0], item.event))
+        if item.event_id:
+            db.execute("UPDATE albums SET folder = ? WHERE id = ? AND folder IS NULL",
+                       (item.dest.rpartition("/")[0], item.event_id))
     return saved
 
 
@@ -252,7 +252,7 @@ def undo_last(library, progress=lambda done, total, message: None):
             db.execute("UPDATE copies SET state = 'undone' WHERE id = ?", (row["id"],))
     with db:
         db.execute("UPDATE runs SET undone = 1 WHERE id = ?", (run["id"],))
-        db.execute("""UPDATE events SET folder = NULL WHERE NOT EXISTS (SELECT 1 FROM copies
+        db.execute("""UPDATE albums SET folder = NULL WHERE NOT EXISTS (SELECT 1 FROM copies
                       WHERE state = 'done' AND substr(dest, 1, length(folder) + 1) = folder || '/')""")
     for folder in sorted(folders, key=lambda f: len(f.parts), reverse=True):
         while folder != library.folder:

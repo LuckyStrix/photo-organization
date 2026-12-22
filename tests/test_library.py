@@ -11,7 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from photo_organizer import exiftool, files, organize, plan, report, scan
+from photo_organizer import albums, exiftool, files, organize, plan, report, scan
 from photo_organizer.__main__ import main
 from photo_organizer.library import Library, UserError
 
@@ -25,7 +25,7 @@ class Copying(LibraryTest):
         self.add("1985/scan0001.jpg")
         self.add("mystery.jpg")
         self.scan()
-        plan.choose_event(self.library, party.parent.parent)
+        albums.create(self.library, [party.parent.parent], "Grandma's 80th")
         before = self.snapshot()
         report = self.copy()
         self.assertEqual((report.copied, report.failed), (3, []))
@@ -149,9 +149,9 @@ class Folders(LibraryTest):
         self.add("Lake Trip/2010-01-02/a.jpg", taken="2010:01:02 03:04:05")
         self.add("Lake Trip/2010/b.jpg")
         self.scan()
-        [event] = plan.suggest_events(self.library)
+        [event] = albums.candidates(self.library)
         self.assertEqual((event["label"], event["photos"]), ("Lake Trip", 2))
-        plan.choose_event(self.library, event["path"])
+        albums.create(self.library, [event["path"]], event["label"])
         self.assertEqual(set(self.scan().folders()), {"2010/2010-01-02 Lake Trip"})  # the exact date names it
 
     def test_date_from_a_camera_sidecar(self):
@@ -163,12 +163,12 @@ class Folders(LibraryTest):
                          {"2010/2010-01 January/2010-01-02_030405.avi", "2010/2010-01 January/2010-01-02_030405.thm"})
 
 
-    def test_choosing_an_event_by_relative_path(self):
+    def test_choosing_an_album_by_relative_path(self):
         self.add("Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
         self.scan()
         relative = os.path.join(self.messy, "..", "messy", "Lake Trip")
         with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
-            self.assertEqual(main([str(self.library.folder), "events", "--choose", relative]), 0)
+            self.assertEqual(main([str(self.library.folder), "albums", "--add", relative]), 0)
         self.assertEqual(set(plan.make_plan(self.library).folders()), {"2010/2010-01-02 Lake Trip"})
 
 
@@ -185,8 +185,89 @@ class Folders(LibraryTest):
                     self.assertEqual(main([str(library.folder), "dates", folder, answer]), 0)
                 answered = library.db.execute("SELECT date FROM files WHERE user_date IS NOT NULL").fetchall()
                 self.assertEqual([row["date"][:4] for row in answered], [answer])
-            [event] = plan.suggest_events(library)
+            [event] = albums.candidates(library)
             self.assertEqual(event["label"], "1957 Tractor")  # the tractor's year stays in the name
+
+
+class Albums(LibraryTest):
+    def folders(self):
+        return set(plan.make_plan(self.library).folders())
+
+    def names(self):
+        return {a["name"] for a in albums.albums(self.library)}
+
+    def test_only_dated_names_that_fit_are_preselected(self):
+        self.add("2010-01 Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
+        self.add("Fair 2011/b.jpg", taken="2011:03:02 03:04:05")
+        self.add("Crafts/c.jpg", taken="2010:01:02 03:04:05")
+        self.add("2005-01 Town/d.jpg", taken="2010:01:02 03:04:05")
+        self.add("2010-01/e.jpg", taken="2010:01:02 03:04:05")
+        self.add("Backup 2010/f.jpg", taken="2010:01:02 03:04:05")
+        self.scan()
+        self.assertEqual(self.names(), {"Lake Trip", "Fair"})
+
+    def test_saying_no_is_remembered(self):
+        path = self.add("2010-01 Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
+        self.scan()
+        albums.assign(self.library, [path.parent], None)
+        self.scan()
+        self.assertEqual((self.names(), self.folders()), (set(), {"2010/2010-01 January"}))
+
+    def test_preselecting_can_be_switched_off(self):
+        self.library.settings.preselect_events = False
+        self.add("2010-01 Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
+        self.scan()
+        self.assertEqual(self.names(), set())
+
+    def test_same_event_name_in_different_years(self):
+        self.add("Christmas 2009/a.jpg", taken="2009:12:25 10:00:00")
+        self.add("Christmas 2010/b.jpg", taken="2010:12:25 10:00:00")
+        self.scan()
+        self.assertEqual(self.folders(), {"2009/2009-12-25 Christmas", "2010/2010-12-25 Christmas"})
+
+    def test_subject_from_several_folders(self):
+        one = self.add("Tractor/a.jpg", taken="2010:01:02 03:04:05").parent
+        two = self.add("Old tractor/b.jpg", taken="2012:01:02 03:04:05").parent
+        self.scan()
+        number = albums.create(self.library, [one], "Red Tractor", albums.SUBJECT)
+        albums.assign(self.library, [two], number)
+        self.assertEqual(self.folders(), {"2010/Red Tractor", "2012/Red Tractor"})
+        albums.edit(self.library, number, by_year=False)
+        self.assertEqual(self.folders(), {"Subjects/Red Tractor"})
+        albums.edit(self.library, number, type=albums.EVENT)
+        self.assertEqual(self.folders(), {"2010/2010-01-02 Red Tractor"})
+        albums.assign(self.library, [one, two], None)
+        self.assertEqual(self.names(), set())
+
+    def test_event_folder_stays_put_for_later_photos(self):
+        self.add("2010-01 Lake Trip/a.jpg", taken="2010:01:05 03:04:05")
+        self.copy()
+        self.add("2010-01 Lake Trip/b.jpg", taken="2010:01:02 03:04:05")
+        self.copy()
+        self.assertEqual({n.rpartition("/")[0] for n in self.tidy_files()}, {"2010/2010-01-05 Lake Trip"})
+
+    def test_undated_photo_does_not_drag_its_event_along(self):
+        self.library.settings.hold_unsure_dates = False
+        folder = self.add("Lake Trip/a.jpg").parent
+        self.scan()
+        albums.create(self.library, [folder], "Lake Trip")
+        self.copy()
+        self.add("Lake Trip/b.jpg", taken="2010:01:05 03:04:05")
+        self.scan()
+        self.assertEqual(self.folders(), {"2010/2010-01-05 Lake Trip"})
+
+    def test_library_from_the_first_version_is_upgraded(self):
+        path = self.add("Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
+        self.scan()
+        self.library.db.executescript("""
+            DROP TABLE albums; DROP TABLE album_folders; PRAGMA user_version = 1;
+            CREATE TABLE events (path TEXT PRIMARY KEY, label TEXT NOT NULL, folder TEXT);""")
+        with self.library.db as db:
+            db.execute("INSERT INTO events VALUES (?, 'Lake', '2010/Kept')", (str(path.parent),))
+        for _ in range(2):
+            with Library(self.library.folder) as again:
+                self.assertEqual(set(plan.make_plan(again).folders()), {"2010/Kept"})
+        self.assertTrue((self.library.data / "library-before-v2.db").exists())
 
 
 class Reporting(LibraryTest):

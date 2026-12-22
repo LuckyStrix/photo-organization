@@ -1,0 +1,14 @@
+__pycache__/
+*.pyc
+.venv/
+build/
+dist/
+
+# Personal photos and library data must never end up in this public repo.
+.photo-organizer/
+*.db
+*.[jJ][pP][gG]
+*.[jJ][pP][eE][gG]
+*.[hH][eE][iI][cC]
+*.[mM][oO][vV]
+*.[mM][pP]4

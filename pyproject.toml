@@ -1,0 +1,17 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "photo-organization"
+description = "Turns messy folders of family photos into a tidy library, without touching the originals"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.12"
+dynamic = ["version"]
+
+[tool.setuptools]
+packages = ["photo_organizer"]
+
+[tool.setuptools.dynamic]
+version = { attr = "photo_organizer.__version__" }

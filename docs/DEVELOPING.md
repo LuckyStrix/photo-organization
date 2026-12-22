@@ -1,0 +1,39 @@
+# Developing
+
+Plain Python with no packages to install. Run the tests with `python3 -m unittest`; they need exiftool.
+
+## How it fits together
+
+```
+scan.py ──> database ──> plan.py ──> organize.py
+  │                                    copy, check, undo
+  └─ dates.py decides each photo's date
+```
+
+| File | Job |
+|---|---|
+| `library.py` | The tidy folder and its database (`.photo-organizer/library.db`). The schema is explained there. |
+| `scan.py` | Finds files, reads them, pairs ones that belong together, records dates |
+| `dates.py` | Date rules. Pure functions, so they're easy to test and extend |
+| `plan.py` | Decides where everything goes, without touching any files |
+| `organize.py` | Carries out a plan, checks the result, undoes it |
+| `exiftool.py` | Talks to exiftool |
+| `files.py` | File types, safe names, hashing, copying |
+| `settings.py` | What users can switch on and off |
+| `__main__.py` | Command line. The app will call the same functions |
+
+## Rules to keep
+
+1. Never write to, move or delete anything in a source folder.
+2. Never overwrite anything in the library.
+3. Leave nothing out silently. If a file isn't copied, it's in `notices`, in the plan's `waiting`, `duplicates` or `left_out`, or in the copy report's `failed`.
+4. Photos and details about them never leave the computer.
+5. Raise `UserError` with plain wording for anything a user can act on.
+6. Use `files.os_path()` when opening paths, so that deep folders work on Windows.
+
+## Common changes
+
+- **Support a file type:** add its extension in `files.py`.
+- **Recognise a date format:** add a pattern in `dates.py` and an example in `tests/test_dates.py`.
+- **Add a setting:** add a field in `settings.py`. Unknown saved settings are ignored, so removing one is safe too.
+- **Change the database:** raise `SCHEMA_VERSION` and add an upgrade step in `Library`.

@@ -68,6 +68,8 @@ def cmd_albums(library, args):
         print(f"{album['id']:4} {album['name']}  ({album['type']}{filed})")
         for folder in album["folders"]:
             print(f"       {folder}")
+        if album["picked"]:
+            print(f"       {album['picked']} photos picked in the app")
     print("\nOther folders that could be albums")
     for c in found:
         if not c["album_id"]:

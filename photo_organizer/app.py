@@ -83,6 +83,7 @@ class App:
     def suggestions(self):
         if not self.current_review:
             self.current_review = review.review(self.library, self.ready(), self.compared)
+            self.current_review["events"] = albums.suggest_events(self.library, self.ready())
         return self.current_review
 
     def forget(self):
@@ -93,14 +94,17 @@ class App:
         self.config.update(changes)
         try:
             self.config_file.parent.mkdir(parents=True, exist_ok=True)
-            self.config_file.write_text(json.dumps(self.config), encoding="utf-8")
+            unfinished = self.config_file.with_suffix(".new")
+            unfinished.write_text(json.dumps(self.config), encoding="utf-8")
+            os.replace(unfinished, self.config_file)  # so a power cut can't lose the list of libraries
         except OSError:
             pass  # only means the app won't remember this next time
 
     # --- What's going on ---
 
     def state(self):
-        base = {"version": __version__, "aiPossible": ai.possible(), "heicPossible": looks.HEIC_WORKS, "libraries": [{"path": p, "name": Path(p).name or p, "found": is_library(p)} for p in self._remembered()],
+        base = {"version": __version__, "aiPossible": ai.possible(), "heicPossible": looks.HEIC_WORKS,
+                "libraries": [{"path": p, "name": Path(p).name or p, "found": is_library(p)} for p in self._remembered()],
                 "theme": self.config.get("theme", "auto"), "job": self.job}
         if self.job and not self.job["finished"]:
             return base  # the library is busy
@@ -122,7 +126,8 @@ class App:
                     "found": db.execute("SELECT count(*) FROM files WHERE present AND kind != 'sidecar'").fetchone()[0],
                     "ready": len(ready.items), "waiting": len(scan.needs_help(self.library)),
                     "duplicates": len(ready.duplicates), "albums": len(albums.albums(self.library)),
-                    "misplaced": len(ready.misplaced), "cleanUp": sum(self._suggestion_counts().values())}
+                    "misplaced": len(ready.misplaced), "cleanUp": sum(self._suggestion_counts().values()),
+                    "events": len(self.suggestions()["events"])}
             return base
 
     # --- Setup ---
@@ -190,7 +195,7 @@ class App:
             if source.is_relative_to(folder):
                 raise UserError(f"{source} is inside {folder}. Choose a separate place for the tidy library.")
         with self.lock:
-            same = self.library and self.library.folder == folder
+            same, is_new = self.library and self.library.folder == folder, not is_library(folder)
             opened = self.library if same else Library(folder, create=not existing)
             try:
                 for source in sources:
@@ -202,7 +207,7 @@ class App:
             if self.library and not same:  # only now, so a failure leaves the current one open
                 self.library.close()
             self.library, self.open_problem, self.compared = opened, None, {}
-            if settings:
+            if settings and is_new:  # a library made earlier keeps its own
                 self.change_settings(settings)
             self.incoming_new = self._look_in_incoming()
             self.save_config(library=str(folder), libraries=[str(folder), *(p for p in self._remembered() if p != str(folder))])
@@ -384,13 +389,25 @@ class App:
         result = [album | {"places": sorted(places.get(album["id"], ())), "folders": [found.get(path) or {"path": path, "label": Path(path).name, "photos": 0,
                                                            "first": None, "last": None} for path in album["folders"]]}
                   for album in albums.albums(self.library)]
-        return {"albums": result, "others": [c for c in found.values() if not c["album_id"]]}
+        events = [{"name": albums.likely_name([row for rows in days.values() for row in rows]),
+                   "days": [{"day": f"{day:%A} {day.day} {day:%B %Y}", "photos": [_photo(row) for row in rows]} for day, rows in days.items()]}
+                  for days in self.suggestions()["events"][:10]] if self.library.scan_finished else []
+        return {"albums": result, "others": [c for c in found.values() if not c["album_id"]], "events": events}
 
     def make_album(self, folders, name, type=albums.EVENT, by_year=True):
         return {"id": albums.create(self.library, folders, name, type, by_year)}
 
     def edit_album(self, id, name=None, type=None, by_year=None):
         albums.edit(self.library, id, name, type, by_year)
+
+    def make_event(self, ids, name):
+        albums.create_from_photos(self.library, ids, name)
+
+    def put_photos_in_album(self, ids, id=None):
+        albums.add_photos(self.library, ids, id)
+
+    def remove_album(self, id):
+        albums.remove(self.library, id)
 
     def put_in_album(self, folders, id=None):
         albums.assign(self.library, folders, id)
@@ -512,18 +529,15 @@ class App:
             return None
 
 
-ACTIONS = {"state", "folders", "new_folder", "look_at_place", "open_library", "add_source", "remove_source",
-           "change_settings", "set_theme", "questions", "read_date", "answer_dates", "list_albums", "make_album",
-           "edit_album", "put_in_album", "preview", "preview_folder", "save_report", "show_folder", "start", "stop",
-           "clear_job", "forget_library", "set_incoming", "zips_in", "list_cameras", "camera_photos", "set_clock", "remove_clock_fix",
-           "clean_up", "keep_some", "keep_best_copies", "set_aside", "bring_back", "leave_alone"}
+# These change what goes where, so the current plan is worked out again afterwards.
+CHANGES = {"open_library", "add_source", "remove_source", "set_incoming", "change_settings", "answer_dates", "set_clock", "remove_clock_fix",
+           "make_album", "edit_album", "put_in_album", "remove_album", "make_event", "put_photos_in_album",
+           "keep_some", "keep_best_copies", "set_aside", "bring_back", "leave_alone"}
+# These work without an open library, or while it's busy.
 ANYTIME = {"state", "folders", "new_folder", "look_at_place", "open_library", "forget_library", "set_theme", "read_date", "start", "stop",
-           "clear_job"}  # the rest need an open library that isn't busy
-
-
-CHANGES = {"open_library", "add_source", "remove_source", "change_settings", "answer_dates", "make_album", "edit_album",
-           "put_in_album", "set_incoming", "set_clock", "remove_clock_fix", "keep_some", "keep_best_copies", "set_aside",
-           "bring_back", "leave_alone"}  # these make the current plan out of date
+           "clear_job"}
+ACTIONS = CHANGES | ANYTIME | {"questions", "list_albums", "list_cameras", "camera_photos", "clean_up", "preview", "preview_folder",
+                               "save_report", "show_folder", "zips_in"}
 
 
 def explain(error):

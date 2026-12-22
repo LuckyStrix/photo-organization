@@ -150,7 +150,7 @@ class AppTest(LibraryTest):
         other.mkdir()
         self.call("open_library", path=str(second), sources=[str(other)])
         self.assertEqual([x["name"] for x in self.call("state")["libraries"]], ["second", "new tidy"])
-        self.call("open_library", path=str(self.tidy), existing=True)
+        self.call("open_library", path=str(self.tidy), sources=[str(self.messy)], settings={"layout": "month"})  # through setup again
         state = self.call("state")
         self.assertEqual((state["sources"], state["settings"]["layout"], state["scanned"]), ([str(self.messy)], "year", True))
 

@@ -48,6 +48,7 @@ input[type=text], select { min-height: 44px; padding: 8px 12px; border: 1px soli
 .row { display: flex; flex-wrap: wrap; gap: 10px; align-items: center }
 .row.top { margin-top: 24px }
 .row + .card, .row + h2 { margin-top: 18px }
+.option + details { margin-top: 18px }
 .card > * + .row { margin-top: 12px }
 .grow { flex: 1 1 200px }
 
@@ -86,6 +87,8 @@ input[type=checkbox], input[type=radio] { width: 22px; height: 22px; accent-colo
 .choice .photo { width: 100%; margin-bottom: 8px }
 .choice .photo img { object-fit: contain }
 .choice label { display: flex; gap: 10px; cursor: pointer; margin-bottom: 4px }
+.days { display: flex; flex-wrap: wrap; gap: 8px 22px; margin-bottom: 14px }
+.days label { display: flex; gap: 8px; cursor: pointer }
 .mini { width: 110px }
 .mini img, .mini .none { display: grid; place-items: center; width: 100%; aspect-ratio: 1; object-fit: cover; border-radius: 8px; background: var(--line); font-size: 13px }
 img.big { display: block; max-width: 100%; max-height: 60vh; margin: 12px auto }

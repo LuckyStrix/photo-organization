@@ -14,6 +14,7 @@ LAYOUTS = {
 class Settings:
     layout: str = "albums"
     preselect_events: bool = True         # start with folders like "2009-06 Lake Trip" as event albums
+    suggest_events: bool = True           # point out days with many photos that aren't in an album
     rename_files: bool = True             # 2009-06-14_153022.jpg instead of IMG_0412.JPG
     camera_in_names: bool = False         # adds the camera: 2009-06-14_153022_Canon.jpg
     save_dates_in_photos: bool = True     # write corrected dates into the copies

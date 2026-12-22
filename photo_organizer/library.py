@@ -9,7 +9,7 @@ from . import settings as settings_module
 from .files import os_path
 
 DATA_FOLDER = ".photo-organizer"
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = """
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -50,6 +50,9 @@ CREATE TABLE albums (
 );
 -- Which old folders make up each album. No album_id means the user said it isn't one.
 CREATE TABLE album_folders (path TEXT PRIMARY KEY, album_id INTEGER);
+-- Photos put in an album one by one, which counts for more than their folder. Kept by content.
+-- No album_id means the user said they aren't an event.
+CREATE TABLE album_photos (hash TEXT PRIMARY KEY, album_id INTEGER);
 
 -- "This camera's clock was wrong" fixes.
 CREATE TABLE clock_fixes (id INTEGER PRIMARY KEY, camera TEXT NOT NULL,
@@ -111,6 +114,7 @@ UPGRADES = {
         ALTER TABLE copies ADD COLUMN date TEXT;
         ALTER TABLE copies ADD COLUMN converted INTEGER NOT NULL DEFAULT 0;
     """,
+    3: "CREATE TABLE album_photos (hash TEXT PRIMARY KEY, album_id INTEGER);",
 }
 
 

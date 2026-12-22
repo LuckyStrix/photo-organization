@@ -17,8 +17,8 @@ This is an early version. It's well tested, but new, so keep your original folde
 
 | | |
 |---|---|
-| Working | One-click download, the app with guided setup, scanning, finding dates, identical duplicates, folder layout, renaming, verified copying, checking, undo, similar and damaged photos, screenshots and other clutter, HEIC to JPG, Google and iCloud exports, incoming folder, backup check, fixing a camera's clock |
-| Planned | [Event, place and face grouping, and video conversion](docs/PLANS.md) |
+| Working | One-click download, the app with guided setup, scanning, finding dates, identical duplicates, suggested events, folder layout, renaming, verified copying, checking, undo, similar and damaged photos, screenshots and other clutter, HEIC to JPG, Google and iCloud exports, incoming folder, backup check, fixing a camera's clock |
+| Maybe later | [Video conversion and smaller ideas](docs/PLANS.md) |
 
 ## Install
 
@@ -95,7 +95,9 @@ python3 -m photo_organizer ~/Tidy albums 3 --one-folder             # change alb
 python3 -m photo_organizer ~/Tidy albums --remove "~/MessyPhotos/2009 Misc"   # not an album
 ```
 
-Changing an album only affects photos copied afterwards. To refile ones already copied, `undo` and `copy` again.
+The app also points out days with far more photos than usual, such as a trip still sitting in a "DCIM" folder, so you can name them on the Albums page.
+
+If you change an album after copying, `move` puts the copies where they now belong.
 
 ## How dates are chosen
 
@@ -126,12 +128,22 @@ Change one with, for example, `settings rename_files=off`.
 |---|---|---|
 | `layout` | `albums` | `albums` (albums get a folder, the rest go by month), `month` or `year` |
 | `preselect_events` | on | Starts with dated, named folders already chosen as events |
+| `suggest_events` | on | Points out days with far more photos than usual |
 | `rename_files` | on | Names photos by date and time |
 | `camera_in_names` | off | Adds the camera to the name |
 | `save_dates_in_photos` | on | Writes corrected dates, and Google Takeout places and descriptions, into the copies |
 | `copy_sidecars` | on | Keeps `.xmp`, `.aae` and Google `.json` files next to their photo |
 | `flag_date_conflicts` | on | Asks when a photo's dates disagree |
 | `hold_unsure_dates` | on | Holds those photos until you answer; off puts them in a "Date Unknown" folder |
+| `find_damaged` | on | Looks for photos and videos that are cut short or don't open |
+| `find_similar` | on | Looks for extra copies and several shots of one moment |
+| `find_junk` | on | Looks for screenshots, tiny pictures and blank shots |
+| `use_ai` | off | Also looks for receipts, documents and memes, after a 99 MB download |
+| `convert_heic` | off | Adds a JPG beside each iPhone photo |
+
+## Viewing your photos
+
+This app only sorts photos. To browse them by person, place or map, try [Immich](https://immich.app/), which is free and runs on your own computer. Your tidy library is ordinary folders and files, so any photo app can open it.
 
 ## Contributing
 

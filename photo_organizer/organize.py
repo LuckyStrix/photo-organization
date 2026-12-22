@@ -396,7 +396,9 @@ def move_misplaced(library, plan, progress=lambda done, total, message: None):
             progress(i, len(plan.misplaced), "Checking the originals")
             hashes = {lead["hash"], *(row["hash"] for row in plan.already_done if row["kind"] != "sidecar" and row["lead"] == lead["hash"])}
             unit = [row for h in hashes for row in db.execute("SELECT * FROM copies WHERE state = 'done' AND lead_hash IS NULL AND original_hash = ?", (h,))]
-            unit += db.execute("SELECT * FROM copies WHERE state = 'done' AND lead_hash = ?", (lead["hash"],)).fetchall()
+            sidecars = {row["hash"] for row in plan.already_done if row["kind"] == "sidecar" and row["lead"] == lead["hash"]}
+            unit += [row for row in db.execute("SELECT * FROM copies WHERE state = 'done' AND lead_hash = ?", (lead["hash"],))
+                     if row["original_hash"] in sidecars]  # one that no longer goes with this photo stays where it is
             try:
                 if why := next(filter(None, (_why_keep(library, row) for row in unit)), None):
                     report.kept.append((unit[0]["dest"], why))
@@ -411,9 +413,13 @@ def move_misplaced(library, plan, progress=lambda done, total, message: None):
     finally:  # even if stopped, what was removed goes straight back
         library.release_events()
         if leads:
-            again = Plan(items=[item for item in make_plan(library).items if item.lead["hash"] in leads])
+            put_back = {row["original_hash"] if row["converted"] else (row["lead_hash"], row["original_hash"])
+                        for row in removed if row["converted"] or row["lead_hash"]}
+            again = Plan(items=[item for item in make_plan(library, put_back).items if item.lead["hash"] in leads])
             copied = copy_plan(library, again, lambda done, total, message: None)
-            report.moved, report.failed = len(leads), copied.failed
+            failed = {path for path, _ in copied.failed}
+            report.failed = copied.failed
+            report.moved = len(leads - {item.lead["hash"] for item in again.items if item.file["path"] in failed})
             _remove_empty_folders(library, removed)
     progress(len(plan.misplaced), len(plan.misplaced), "Moving")
     return report

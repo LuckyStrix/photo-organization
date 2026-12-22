@@ -103,6 +103,7 @@ const OPTIONS = [
   ["rename_files", "Name photos by date and time", "IMG_0412.JPG becomes 2009-06-14_153022.jpg, so they sort in order anywhere."],
   ["save_dates_in_photos", "Save corrected dates inside the photos", "Only in the copies. Other photo apps will then show the right date too."],
   ["preselect_events", "Suggest albums from folder names", "A folder called “2009-06 Lake Trip” starts out as an album. You can change them all."],
+  ["suggest_events", "Point out possible events", "Finds days with many more photos than usual, such as a trip or a party, so you can name them."],
   ["flag_date_conflicts", "Ask when a photo's dates disagree", "For example, the camera says 2004 but the folder says 2003."],
   ["hold_unsure_dates", "Hold photos back until their date is settled", "When off, they go in a folder called “Date Unknown”."],
   ["find_damaged", "Look for damaged photos", "Finds photos that are cut short or don't open, and any good copies of them."],
@@ -114,9 +115,11 @@ const OPTIONS = [
   ["camera_in_names", "Add the camera to each name", "Such as 2009-06-14_153022_Canon-S230.jpg."],
 ];
 
-function optionList(values, change) {
+const OPTIONAL = ["use_ai", "convert_heic", "camera_in_names"];  // off unless asked for, so setup points them out
+
+function optionList(values, change, wanted = () => true) {
   const possible = { use_ai: state.aiPossible, convert_heic: state.heicPossible };
-  return OPTIONS.filter(([key]) => possible[key] !== false).map(([key, title, text]) => h("label", { className: "option" },
+  return OPTIONS.filter(([key]) => possible[key] !== false && wanted(key)).map(([key, title, text]) => h("label", { className: "option" },
     h("input", { type: "checkbox", id: key, checked: values[key], onchange: e => change(key, e.target.checked) }),
     h("span", {}, title, h("small", {}, text))));
 }
@@ -130,10 +133,11 @@ function layoutPicker(value, change) {
 }
 
 function setup() {
-  const defaults = { layout: "albums", rename_files: true, save_dates_in_photos: true, preselect_events: true,
+  const defaults = { layout: "albums", rename_files: true, save_dates_in_photos: true, preselect_events: true, suggest_events: true,
     flag_date_conflicts: true, hold_unsure_dates: true, copy_sidecars: true, camera_in_names: false,
     find_damaged: true, find_similar: true, find_junk: true, use_ai: false, convert_heic: false };
   const plan = { sources: [], library: null, place: null, settings: defaults };
+  const choose = (key, value) => plan.settings[key] = value;
   let step = 0;
   nav.hidden = true;
 
@@ -175,10 +179,12 @@ function setup() {
       }, plan.library ? "" : "main"),
       actions("Next", !!plan.library)],
 
-    () => [h("h1", {}, "How would you like it?"),
-      p("These suit most people. You can change them later in Settings."),
-      h("h2", {}, "Sort photos into"), layoutPicker(plan.settings.layout, (k, v) => plan.settings[k] = v),
-      h("h2", {}, "Extras"), optionList(plan.settings, (k, v) => plan.settings[k] = v),
+    () => [h("h1", {}, plan.place.isLibrary ? "Ready to look" : "How would you like it?"),
+      plan.place.isLibrary ? p("This library keeps the settings it already has. You can change them in Settings.") : [
+        p("These suit most people. You can change them later in Settings."),
+        h("h2", {}, "Sort photos into"), layoutPicker(plan.settings.layout, choose),
+        h("h2", {}, "Extras"), optionList(plan.settings, choose, key => OPTIONAL.includes(key)),
+        h("details", { className: "card" }, h("summary", {}, "More options, already on for you"), optionList(plan.settings, choose, key => !OPTIONAL.includes(key)))],
       h("div", { className: "row top" }, button("Look through my photos", async () => {
         await call("open_library", { path: plan.library, sources: plan.sources, settings: plan.settings });
         await run("scan");
@@ -283,6 +289,8 @@ function home() {
       button("Choose what to unpack", () => unpackDialog(state.zips))),
     c?.cleanUp > 0 && h("div", { className: "card" }, h("h3", {}, "You could tidy up a little"),
       p(`There ${c.cleanUp === 1 ? "is 1 suggestion" : `are ${number(c.cleanUp)} suggestions`}, such as extra copies of the same picture. It's optional.`), button("See the suggestions", () => go("cleanUp"))),
+    c?.events > 0 && h("div", { className: "card" }, h("h3", {}, `${plural(c.events, "group")} of photos might be ${c.events === 1 ? "an event" : "events"}`),
+      p("Name a trip or party to give it its own folder. It's optional."), button("Have a look", async () => { await go("albums"); document.getElementById("events")?.scrollIntoView(); })),
     h("h2", {}, "Folders being organized"),
     h("ul", { className: "list" }, state.sources.map(s => h("li", { className: "path" }, s))),
     h("div", { className: "row" }, state.scanned && button("Look for new photos", () => run("scan")), button("Add a phone export", () => unpackDialog()),
@@ -515,7 +523,8 @@ function dateCard(group) {
     photos, more, who, h("div", { className: "row" }, h("div", { className: "grow" }, input), save, guess && button(group.why ? "That's right" : `Use the app's guess: ${guess}`, () => answer(null))), meaning);
 }
 
-const pictureAddress = id => `/picture?id=${id}&t=${encodeURIComponent(token)}`;
+// The library is part of the address because browsers remember pictures, and libraries can use the same numbers.
+const pictureAddress = id => `/picture?id=${id}&t=${encodeURIComponent(token)}&library=${encodeURIComponent(state.library)}`;
 function picture(id) {
   const img = h("img", { loading: "lazy", alt: "", src: pictureAddress(id) });
   img.addEventListener("error", () => img.replaceWith(h("div", { className: "none" }, "No picture")));
@@ -526,7 +535,7 @@ const span = x => x.first ? (x.first === x.last ? x.first : `${x.first} to ${x.l
 const filing = a => a.type === "event" ? "Event, filed by its date" : a.by_year ? "Subject, inside each year" : "Subject, one folder for all years";
 
 async function albumsScreen() {
-  const { albums, others } = await call("list_albums");
+  const { albums, others, events } = await call("list_albums");
   const picked = new Set();
   const make = button("Make an album", async () => {
     const chosen = others.filter(o => picked.has(o.path));
@@ -544,19 +553,51 @@ async function albumsScreen() {
     h("ul", { className: "list" }, albums.map(a => h("li", {}, h("div", { className: "grow" }, h("b", {}, a.name),
       h("div", { className: "small" }, a.places.length ? `Goes in ${a.places.slice(0, 3).join(", ").replaceAll("/", " / ")}${a.places.length > 3 ? "…" : ""}`
         : "Waiting for its photos' dates to be settled"),
-      h("div", { className: "small quiet" }, `${filing(a)}. ${a.folders.map(f => `${lastPart(f.path)}: ${plural(f.photos, "photo")}, ${span(f)}`).join("; ")}`)),
+      h("div", { className: "small quiet" }, `${filing(a)}. ${[...a.folders.map(f => `${lastPart(f.path)}: ${plural(f.photos, "photo")}, ${span(f)}`), ...(a.picked ? [`${plural(a.picked, "photo")} picked by date`] : [])].join("; ")}`)),
       button("Change", async () => {
         const made = await albumDialog(a, "Change this album");
         if (made) { await call("edit_album", { id: a.id, name: made.name, type: made.type, by_year: made.by_year }); await go(); }
       }),
-      button("Not an album", async () => { await call("put_in_album", { folders: a.folders.map(f => f.path), id: null }); await go(); }))),
+      button("Not an album", async () => {
+        if (a.picked && !await confirm(`Remove the album ${a.name}?`, "Its photos will be sorted by month instead. You picked some of them by hand, and the app won't suggest those as an event again.", "Remove it")) return;
+        await call("remove_album", { id: a.id }); await go(); }))),
       !albums.length && h("li", { className: "quiet" }, "None yet. Pick from the folders below.")),
+    events.length > 0 && [h("h2", { id: "events" }, "Could these be events?"),
+      p("There are far more photos than usual on these days, and they aren't in an album yet. Name the ones worth keeping together, and skip the rest."), events.map(e => eventCard(e, albums)),
+      state.counts.events > events.length && p("More will appear as you work through these.", "quiet")],
     h("h2", {}, "Other folders with names"),
     others.length ? [p("Tick one, or tick several to put them in the same album.", "quiet"),
       h("ul", { className: "list" }, others.map(o => h("li", {}, h("label", { className: "row grow" },
         h("input", { type: "checkbox", onchange: e => { e.target.checked ? picked.add(o.path) : picked.delete(o.path); make.disabled = !picked.size; } }),
         h("span", { className: "grow" }, h("b", {}, o.label), h("div", { className: "small quiet path" }, `${plural(o.photos, "photo")}, ${span(o)}. ${o.path}`)))))),
       make] : p("There aren't any others.", "quiet")];
+}
+
+// A run of busy days that might be an event. Days that don't belong can be unticked.
+function eventCard(event, albums) {
+  const days = new Set(event.days);
+  const all = () => event.days.filter(d => days.has(d)).flatMap(d => d.photos);
+  const name = h("input", { type: "text", value: event.name, placeholder: "Beach trip, Sam's birthday…", "aria-label": "Name of the event" });
+  const join = albums.length > 0 && h("select", { "aria-label": "New event, or an album you have", onchange: () => { name.hidden = !!join.value; draw(); } }, h("option", { value: "" }, "A new event"), albums.map(a => h("option", { value: a.id }, `Add to ${a.name}`)));
+  const grid = h("div"), save = button("", async () => {
+    const ids = all().map(x => x.id);
+    if (join && join.value) await call("put_photos_in_album", { ids, id: Number(join.value) });
+    else if (!name.value.trim()) { name.focus(); throw new Error("Give the event a name first."); }
+    else await call("make_event", { ids, name: name.value });
+    await go();
+  }, "main");
+  const draw = () => {
+    save.textContent = `${join && join.value ? "Add" : "Make an album of"} ${plural(all().length, "photo")}`;
+    save.disabled = !days.size;
+  };
+  const drawPhotos = () => { grid.replaceChildren(photoGrid(all(), bigger)); draw(); };
+  drawPhotos();
+  const first = event.days[0].day, last = event.days.at(-1).day;
+  return h("section", { className: "card" }, h("h3", {}, first === last ? first : `${first} to ${last}`), grid,
+    event.days.length > 1 && [p("Untick any days that don't belong:", "small"), h("div", { className: "days" }, event.days.map(d => h("label", {},
+      h("input", { type: "checkbox", checked: true, onchange: e => { e.target.checked ? days.add(d) : days.delete(d); drawPhotos(); } }), `${d.day.replace(/ \d+$/, "")} (${number(d.photos.length)})`)))],
+    h("div", { className: "row" }, h("div", { className: "grow" }, name), join && h("div", { className: "grow" }, join)),
+    h("div", { className: "row" }, save, act("Not an event", "put_photos_in_album", { ids: event.days.flatMap(d => d.photos.map(x => x.id)) })));
 }
 
 function albumDialog(album, title, joinable = []) {
@@ -643,7 +684,7 @@ function settingsScreen() {
         if (path) { await call("set_incoming", { path }); await run("scan"); }
       }),
     h("h2", {}, "Sort photos into"), layoutPicker(state.settings.layout, change),
-    h("h2", {}, "Extras"), optionList(state.settings, change), p("Changes apply to photos copied from now on.", "quiet small"),
+    h("h2", {}, "Extras"), optionList(state.settings, change), p("Changes apply to photos copied from now on. If any already copied belong somewhere else, the Overview offers to move them.", "quiet small"),
     h("h2", {}, "Your libraries"), p("Each one remembers its own folders, settings, dates and albums. The app opens the last one you used."), libraryList(),
     h("div", { className: "row" }, button("Start a new library", () => { drawing++; setup(); }), button("Add one from a folder", openExisting)),
     p(`Photo Organizer ${state.version}`, "quiet small")];

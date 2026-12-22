@@ -3,8 +3,9 @@
 import csv
 import os
 from datetime import datetime
+from unittest import mock
 
-from photo_organizer import albums, exiftool, files, plan, report, scan
+from photo_organizer import albums, exiftool, files, organize, plan, report, scan
 
 from .helpers import LibraryTest, jpeg
 
@@ -124,7 +125,7 @@ class Albums(LibraryTest):
         self.scan()
         self.library.db.executescript("""
             DROP TABLE albums; DROP TABLE album_folders; DROP TABLE answers; DROP TABLE looks;
-            DROP TABLE decisions; DROP TABLE unpacked; DROP TABLE copies;
+            DROP TABLE decisions; DROP TABLE unpacked; DROP TABLE album_photos; DROP TABLE copies;
             CREATE TABLE copies (id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL, source_path TEXT NOT NULL, dest TEXT NOT NULL,
                 lead_hash TEXT, original_hash TEXT NOT NULL, final_hash TEXT NOT NULL, state TEXT NOT NULL);
             PRAGMA user_version = 1;
@@ -231,3 +232,79 @@ class Reporting(LibraryTest):
         albums.edit(self.library, albums.albums(self.library)[0]["id"], name="Our trip")
         self.scan()
         self.assertEqual([a["name"] for a in albums.albums(self.library)], ["Our trip"])
+
+
+class SuggestedEvents(LibraryTest):
+    def shoot(self, day, count, folder="DCIM"):
+        """Records of photos, without files, as only the dates matter here."""
+        with self.library.db as db:
+            for i in range(count):
+                path = self.messy / folder / f"{day}-{i}.jpg"
+                db.execute("INSERT INTO files (source, path, kind, size, mtime, hash, date, precision, date_source) "
+                           "VALUES (?, ?, 'image', 1, 1, ?, ?, 'second', 'metadata')",
+                           (str(self.messy), str(path), f"{day}{folder}{i}", f"{day}T{10 + i % 10}:{i % 60:02}:00"))
+        self.library.scan_finished = True
+
+    def suggested(self):
+        return [[(str(day), len(rows)) for day, rows in days.items()]
+                for days in albums.suggest_events(self.library, plan.make_plan(self.library))]
+
+    def test_for_someone_who_rarely_takes_photos(self):
+        for day, count in (("2010-05-01", 3), ("2010-07-02", 8), ("2010-07-04", 9), ("2010-07-05", 1), ("2010-07-07", 1), ("2010-09-01", 12)):
+            self.shoot(day, count)
+        self.assertEqual(self.suggested(), [[("2010-07-02", 8), ("2010-07-04", 9), ("2010-07-05", 1)]])
+
+    def test_for_someone_who_takes_photos_daily(self):
+        for month in (5, 6, 7):
+            for day in range(1, 29):
+                self.shoot(f"2020-{month:02}-{day:02}", 50 if (month, day) in ((6, 10), (6, 11)) else 6)
+        self.assertEqual(self.suggested(), [[("2020-06-10", 50), ("2020-06-11", 50)]])
+
+    def test_after_midnight_is_the_same_day(self):
+        self.shoot("2010-07-02", 14)
+        with self.library.db as db:
+            db.execute("UPDATE files SET date = '2010-07-03T01:30:00' WHERE id = 1")
+        self.shoot("2010-07-02", 1, "Phone")
+        self.assertEqual(self.suggested(), [[("2010-07-02", 15)]])
+
+    def test_making_refusing_and_removing(self):
+        for day in ("2010-07-02", "2010-09-02"):
+            self.shoot(day, 20)
+        ids = [r["id"] for r in self.library.db.execute("SELECT id FROM files ORDER BY date")]
+        album = albums.create_from_photos(self.library, ids[:20], "Beach")
+        self.assertEqual(plan.make_plan(self.library).folders(), {"2010/2010-07-02 Beach": 20, "2010/2010-09 September": 20})
+        albums.add_photos(self.library, ids[20:], None)
+        self.assertEqual(self.suggested(), [])
+        albums.remove(self.library, album)
+        self.assertEqual((albums.albums(self.library), self.suggested()), ([], []))
+        self.assertEqual(plan.make_plan(self.library).folders(), {"2010/2010-07 July": 20, "2010/2010-09 September": 20})
+
+    def test_picked_photos_count_for_more_than_their_folder(self):
+        self.shoot("2010-07-02", 20, "Lake")
+        albums.create(self.library, [self.messy / "Lake"], "Lake")
+        self.assertEqual(self.suggested(), [])  # already in an album
+        beach = albums.create_from_photos(self.library, [1, 2], "Beach")
+        self.assertEqual(sorted(plan.make_plan(self.library).folders().values()), [2, 18])
+        albums.assign(self.library, [self.messy / "Other"], None)  # must not clear out an album without folders
+        self.assertEqual(albums.get(self.library, beach)["name"], "Beach")
+
+    def test_photos_already_copied_move_to_a_new_event(self):
+        self.add("DCIM/a.jpg", taken="2010:07:02 10:00:00")
+        self.add("DCIM/b.jpg", taken="2010:07:20 10:00:00")
+        self.scan()
+        self.copy()
+        id = self.library.db.execute("SELECT id FROM files WHERE path LIKE '%a.jpg'").fetchone()["id"]
+        albums.create_from_photos(self.library, [id], "Beach")
+        self.assertEqual(organize.move_misplaced(self.library, plan.make_plan(self.library)).moved, 1)
+        self.assertEqual(sorted(self.tidy_files()), ["2010/2010-07 July/2010-07-20_100000.jpg", "2010/2010-07-02 Beach/2010-07-02_100000.jpg"])
+        with self.library.db as db:
+            db.execute("DELETE FROM album_photos")
+            db.execute("DELETE FROM albums")
+        with mock.patch.object(organize, "_copy_one", side_effect=OSError("no")):
+            report = organize.move_misplaced(self.library, plan.make_plan(self.library))
+        self.assertEqual((report.moved, len(report.failed)), (0, 1))
+        self.assertEqual(self.copy().copied, 1)  # nothing lost: it's simply ready to copy again
+
+    def test_likely_name(self):
+        rows = [{"path": f"/a/{folder}/1.jpg", "source": "/a"} for folder in ("Beach stuff", "Beach stuff/100CANON", "DCIM")]
+        self.assertEqual((albums.likely_name(rows), albums.likely_name(rows[2:])), ("Beach stuff", ""))

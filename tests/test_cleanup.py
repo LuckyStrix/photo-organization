@@ -369,6 +369,22 @@ class IPhonePhotos(CleanUpTest):
         self.assertEqual([os.path.splitext(n)[1] for n in self.tidy_files()], [".heic"])
         self.assertEqual(len(plan.make_plan(self.library).items), 0)
 
+    def test_a_move_keeps_what_the_settings_would_leave_out_now(self):
+        self.library.settings.convert_heic = True
+        self.add("IMG_1.heic", _HEIC)
+        self.add("IMG_1.aae", b"edits")
+        self.scan()
+        with self.library.db as db:
+            db.execute("INSERT INTO answers SELECT hash, '2010-07-02T10:00:00', 'second' FROM files WHERE kind = 'image'")
+        self.copy()
+        before = [os.path.splitext(name)[1] for name in self.tidy_files()]
+        self.assertEqual(before, [".aae", ".heic", ".jpg"])
+        self.library.settings.convert_heic = self.library.settings.copy_sidecars = False
+        self.library.settings.layout = "year"
+        organize.move_misplaced(self.library, plan.make_plan(self.library))
+        self.assertEqual([os.path.splitext(name)[1] for name in self.tidy_files()], before)
+        self.assertEqual({name.count("/") for name in self.tidy_files()}, {1})  # and all three moved
+
     def test_both_move_together(self):
         self.library.settings.convert_heic = True
         self.add("IMG_1.heic", _HEIC)

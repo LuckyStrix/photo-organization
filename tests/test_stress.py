@@ -167,7 +167,15 @@ class Stress(LibraryTest):
             else:
                 albums.create(self.library, folders, self.rng.choice(["Lake", "???", "CON", "a/b"]),
                               self.rng.choice(albums.TYPES), self.rng.random() < 0.5)
-        elif existing:
+        elif existing and self.rng.random() < 0.3:
+            albums.remove(self.library, self.rng.choice(existing)["id"])
+        elif ids := [row["id"] for row in self.library.db.execute("SELECT id FROM files WHERE present ORDER BY id")]:
+            picked = self.rng.sample(ids, min(4, len(ids)))
+            if existing and self.rng.random() < 0.5:
+                albums.add_photos(self.library, picked, self.rng.choice([None, self.rng.choice(existing)["id"]]))
+            else:
+                albums.create_from_photos(self.library, picked, self.rng.choice(["Party", "???"]))
+        if existing := albums.albums(self.library):
             albums.edit(self.library, self.rng.choice(existing)["id"], type=self.rng.choice(albums.TYPES),
                         by_year=self.rng.random() < 0.5)
 

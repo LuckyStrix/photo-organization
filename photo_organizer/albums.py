@@ -2,11 +2,14 @@
 
 An event (a trip, a birthday) is filed by its date. A subject (a car, a pet, a craft) is filed
 by its name, either inside each year or in one folder covering every year. An album is made of
-one or more of the user's old folders, including everything inside them.
+the user's old folders, including everything inside them, and of photos picked by their dates.
 """
 
-from collections import defaultdict
+import json
+from collections import Counter, defaultdict
+from datetime import datetime, timedelta
 from pathlib import Path
+from statistics import median
 
 from . import dates
 from .library import UserError
@@ -16,11 +19,13 @@ TYPES = (EVENT, SUBJECT)
 
 
 def albums(library):
-    """Every album, with its old folders."""
+    """Every album, with its old folders and the number of photos picked for it."""
     folders = defaultdict(list)
     for row in library.db.execute("SELECT path, album_id FROM album_folders WHERE album_id IS NOT NULL ORDER BY path"):
         folders[row["album_id"]].append(row["path"])
-    return [{**dict(row), "folders": folders[row["id"]]} for row in library.db.execute("SELECT * FROM albums ORDER BY name, id")]
+    picked = {row["album_id"]: row["n"] for row in library.db.execute("""SELECT album_id, count(*) n FROM album_photos
+              WHERE hash IN (SELECT hash FROM files WHERE present) GROUP BY album_id""")}
+    return [{**dict(row), "folders": folders[row["id"]], "picked": picked.get(row["id"], 0)} for row in library.db.execute("SELECT * FROM albums ORDER BY name, id")]
 
 
 def candidates(library):
@@ -90,6 +95,64 @@ def _identity(path):
     return dates.folder_label(name).casefold(), dates.parse_folder(name)[0]
 
 
+# --- Suggestions -----------------------------------------------------------
+
+EVENT_SIZE = 15  # fewer photos than this aren't worth a folder of their own, unless the user says so
+
+
+def suggest_events(library, plan):
+    """Runs of days with far more photos than usual, for photos that aren't in an album: [{day: rows}], latest first.
+
+    "Usual" is judged from the three months either side. So a weekend away stands out both for someone
+    who rarely takes photos and for someone who takes a few every day.
+    """
+    if not library.settings.suggest_events or library.settings.layout != "albums":
+        return []
+    refused = {row["hash"] for row in library.db.execute("SELECT hash FROM album_photos WHERE album_id IS NULL")}
+    counts, free = Counter(), defaultdict(list)
+    for row in [item.file for item in plan.items if not item.converted] + plan.already_done:
+        if row["kind"] == "sidecar" or row["lead_id"] or row["aside"] or row["precision"] != dates.SECOND or row["date_problem"] \
+                or row["date_source"] in ("modified", "uploaded") or dates.is_scan(json.loads(row["meta"]), Path(row["path"]).name):
+            continue
+        day = (datetime.fromisoformat(row["date"]) - timedelta(hours=4)).date()  # a party after midnight is still the same day
+        counts[day] += 1
+        if not row["album"] and row["hash"] not in refused:
+            free[day].append(row)
+
+    usual = {}
+    for day in free:
+        nearby = [counts.get(day + timedelta(days=n), 0) for n in range(-90, 91)]
+        used = [n for n, count in enumerate(nearby) if count]
+        nearby = nearby[used[0]:used[-1] + 1]  # the time before someone's first photo says nothing about their habits
+        usual[day] = median(nearby + [0] * (60 - len(nearby)))  # but a lone trip is still unusual
+
+    runs, last_busy = [], None
+    for day in sorted(day for day in free if len(free[day]) > 2 * usual[day]):
+        busy = len(free[day]) >= max(5, 3 * usual[day])
+        if runs and ((day - runs[-1][-1]).days == 1 or busy and last_busy == day - timedelta(days=2)):
+            runs[-1].append(day)  # quieter days count too, if they're right beside: people take fewer photos going home
+        else:
+            runs.append([day])
+        last_busy = day if busy else last_busy
+    runs = [run for run in runs if any(len(free[day]) >= max(5, 3 * usual[day]) for day in run)]
+    result = []
+    for run in runs:
+        days = {day: sorted(free[day], key=lambda row: row["date"]) for day in sorted(free) if run[0] <= day <= run[-1]}
+        if sum(map(len, days.values())) >= EVENT_SIZE:
+            result.append(days)
+    return result[::-1]
+
+
+def likely_name(rows):
+    """The old folder's name, if most of the photos share one that means something."""
+    def label(row):  # "Beach trip/100CANON/IMG_1.JPG" is from the beach trip
+        folders = [p.name for p in Path(row["path"]).parents if p != Path(row["source"]) and p.is_relative_to(row["source"])]
+        return next(filter(None, map(dates.folder_label, folders)), "")
+    names = Counter(map(label, rows))
+    name, count = names.most_common(1)[0]
+    return name if name and count > len(rows) / 2 else ""
+
+
 # --- Changes ---------------------------------------------------------------
 
 def create(library, folders, name, type=EVENT, by_year=True, auto=False):
@@ -100,6 +163,41 @@ def create(library, folders, name, type=EVENT, by_year=True, auto=False):
                               (name.strip(), type, by_year, auto)).lastrowid
     assign(library, folders, album_id, auto)
     return album_id
+
+
+def create_from_photos(library, ids, name):
+    """Make an event from picked photos. Returns its number."""
+    _check(name, EVENT)
+    if not ids:
+        raise UserError("Pick at least one photo.")
+    with library.db as db:
+        album_id = db.execute("INSERT INTO albums (name, type) VALUES (?, ?)", (name.strip(), EVENT)).lastrowid
+        _pick(db, ids, album_id)
+    return album_id
+
+
+def add_photos(library, ids, album_id):
+    """Put picked photos in an album. Use None for "these aren't an event", which is remembered."""
+    if album_id is not None:
+        get(library, album_id)
+    with library.db as db:
+        _pick(db, ids, album_id)
+        if album_id is not None:
+            db.execute("UPDATE albums SET auto = 0 WHERE id = ?", (album_id,))
+
+
+def _pick(db, ids, album_id):
+    db.executemany("INSERT OR REPLACE INTO album_photos SELECT hash, ? FROM files WHERE id = ? AND hash IS NOT NULL",
+                   [(album_id, id) for id in ids])
+
+
+def remove(library, album_id):
+    """This isn't an album. Remembered, so that it isn't suggested again. The photos aren't touched."""
+    get(library, album_id)
+    with library.db as db:
+        db.execute("UPDATE album_folders SET album_id = NULL WHERE album_id = ?", (album_id,))
+        db.execute("UPDATE album_photos SET album_id = NULL WHERE album_id = ?", (album_id,))
+        db.execute("DELETE FROM albums WHERE id = ?", (album_id,))
 
 
 def assign(library, folders, album_id, auto=False):
@@ -115,7 +213,8 @@ def assign(library, folders, album_id, auto=False):
             db.executemany("DELETE FROM album_folders WHERE path = ?", [(path,) for path in inside])
         db.executemany("INSERT OR REPLACE INTO album_folders (path, album_id) VALUES (?, ?)",
                        [(str(folder), album_id) for folder in folders])
-        db.execute("DELETE FROM albums WHERE id NOT IN (SELECT album_id FROM album_folders WHERE album_id IS NOT NULL)")
+        db.execute("DELETE FROM albums WHERE id NOT IN (SELECT album_id FROM album_folders WHERE album_id IS NOT NULL "
+                   "UNION SELECT album_id FROM album_photos WHERE album_id IS NOT NULL)")
 
 
 def edit(library, album_id, name=None, type=None, by_year=None):

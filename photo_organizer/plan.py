@@ -45,23 +45,27 @@ class Plan:
 
 # --- Plan ------------------------------------------------------------------
 
-def make_plan(library):
+def make_plan(library, put_back=()):
+    """put_back: files taken out for a move, which return even if a setting now says not to copy such files.
+    They're given as (lead hash, hash) for sidecars, and as the photo's hash for a JPG made from it.
+    """
     if not library.scan_finished:
         raise UserError("The photos haven't been fully scanned yet. Scan first.")
     db, settings = library.db, library.settings
     plan = Plan()
     rows = [dict(r) for r in db.execute("SELECT * FROM files WHERE present AND hash IS NOT NULL ORDER BY path")]
     by_id = {r["id"]: r for r in rows}
-    albums, album_of = {}, {}
+    albums, album_of, picked = {}, {}, {}
     if settings.layout == "albums":
         albums = {r["id"]: r for r in db.execute("SELECT * FROM albums")}
         album_of = {r["path"]: r["album_id"] for r in db.execute("SELECT * FROM album_folders WHERE album_id IS NOT NULL")}
+        picked = {r["hash"]: r["album_id"] for r in db.execute("SELECT * FROM album_photos WHERE album_id IS NOT NULL")}
     media = [r for r in rows if r["kind"] != "sidecar"]
     aside = {r["hash"] for r in db.execute("SELECT hash FROM decisions WHERE choice = 'aside'")}
     for row in media:
         row["aside"] = row["hash"] in aside
         nearest = next((str(p) for p in Path(row["path"]).parents if str(p) in album_of), None)
-        row["album"] = albums[album_of[nearest]] if nearest else None
+        row["album"] = albums.get(picked.get(row["hash"])) or (albums[album_of[nearest]] if nearest else None)
 
     # One copy of each identical photo.
     same = defaultdict(list)
@@ -94,7 +98,7 @@ def make_plan(library):
         if row["kind"] == "sidecar" and row["lead_id"]:
             lead = lead_of(row)
             key = (lead["hash"], row["hash"])
-            if not settings.copy_sidecars and key not in done_sidecars:
+            if not settings.copy_sidecars and key not in done_sidecars and key not in put_back:
                 plan.left_out.append((row, "Copying sidecar files is switched off."))
             elif key in seen:
                 plan.duplicates.append((row, lead))
@@ -117,8 +121,8 @@ def make_plan(library):
                 plan.already_done.append(row)
             else:
                 todo.append(row)
-        jpegs = [row for row in members if settings.convert_heic and looks.HEIC_WORKS and row["hash"] not in unopenable and Path(row["path"]).suffix.lower() in HEIC
-                 and row["hash"] not in has_jpeg and not any(Path(m["path"]).suffix.lower() in JPEG for m in members)]
+        jpegs = [row for row in members if (settings.convert_heic or row["hash"] in put_back) and looks.HEIC_WORKS
+                 and row["hash"] not in unopenable and Path(row["path"]).suffix.lower() in HEIC and row["hash"] not in has_jpeg and not any(Path(m["path"]).suffix.lower() in JPEG for m in members)]
         unsure = settings.hold_unsure_dates and (not lead["date"] or lead["date_problem"]) and not lead["aside"]
         if lead["album"] and not lead["aside"] and (lead_hash in done_media or not unsure):
             place = done_media[lead_hash].rpartition("/")[0] if lead_hash in done_media else \

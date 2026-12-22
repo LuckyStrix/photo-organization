@@ -32,6 +32,14 @@ jobs:
         run: choco install innosetup -y --no-progress
       - run: python packaging/build.py
       - run: python packaging/try_build.py "${{ matrix.program }}"
+      - if: runner.os == 'Windows'
+        name: Try the installer
+        shell: pwsh
+        run: |
+          $setup = (Get-Item dist/Photo-Organizer-Setup-*.exe).FullName
+          $done = Start-Process $setup "/VERYSILENT /SUPPRESSMSGBOXES /NORESTART /CURRENTUSER" -Wait -PassThru
+          if ($done.ExitCode) { exit $done.ExitCode }
+          python packaging/try_build.py "$env:LOCALAPPDATA/Programs/Photo Organizer/Photo Organizer.exe"
       - uses: actions/upload-artifact@v4
         with:
           name: download-${{ runner.os }}

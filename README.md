@@ -13,15 +13,25 @@ stuff/New Folder (2)/IMG_0398.JPG             (identical, so only one copy is ke
 
 ## Status
 
-This is an early version. The app works. One-click downloads are being tested; until they're out, follow the steps below.
+This is an early version. It's well tested, but new, so keep your original folders.
 
 | | |
 |---|---|
-| Working | The app with guided setup, scanning, finding dates, identical duplicates, folder layout, renaming, verified copying, checking, undo |
-| Next | One-click download, similar photos, junk and damaged photos, HEIC to JPG, incoming folder, backup check |
+| Working | One-click download, the app with guided setup, scanning, finding dates, identical duplicates, folder layout, renaming, verified copying, checking, undo |
+| Next | Similar photos, junk and damaged photos, HEIC to JPG, incoming folder, backup check |
 | Planned | [Event, place and face grouping, and video conversion](docs/PLANS.md) |
 
-## Try it
+## Install
+
+Get the file for your computer from the [latest release](https://github.com/LuckyStrix/photo-organization/releases/latest). Everything it needs is included.
+
+**Windows 10 or 11:** open `Photo-Organizer-Setup-….exe` and follow the steps. Windows may say it "protected your PC", because the app is new and isn't signed with a paid certificate. If you downloaded it from the page above, choose **More info**, then **Run anyway**.
+
+**Linux (Ubuntu 22.04, Debian 12 or newer):** unpack `photo-organizer-…-linux.tar.gz`, then open `photo-organizer` inside the folder. It opens in your web browser, but runs only on your computer.
+
+To remove it, uninstall it as usual on Windows, or delete the folder on Linux. Your photos and library stay.
+
+## Run it from the code
 
 You need Python 3.12 or newer and [exiftool](https://exiftool.org/install.html).
 

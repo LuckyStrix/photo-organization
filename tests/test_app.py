@@ -141,6 +141,33 @@ class AppTest(LibraryTest):
         state = self.call("state")
         self.assertEqual((state["library"], state["theme"]), (str(self.tidy), "dark"))
 
+    def test_several_libraries(self):
+        self.add("a.jpg")
+        self.set_up_library()
+        self.call("change_settings", settings={"layout": "year"})
+        second = self.root / "second"
+        other = self.root / "other photos"
+        other.mkdir()
+        self.call("open_library", path=str(second), sources=[str(other)])
+        self.assertEqual([x["name"] for x in self.call("state")["libraries"]], ["second", "new tidy"])
+        self.call("open_library", path=str(self.tidy), existing=True)
+        state = self.call("state")
+        self.assertEqual((state["sources"], state["settings"]["layout"], state["scanned"]), ([str(self.messy)], "year", True))
+
+        moved = self.root / "unplugged"
+        second.rename(moved)
+        with self.assertRaisesRegex(AssertionError, "no tidy library"):
+            self.call("open_library", path=str(second), existing=True)
+        state = self.call("state")
+        self.assertEqual(state["library"], str(self.tidy))  # the open one stays open
+        self.assertEqual([x["found"] for x in state["libraries"]], [True, False])
+        self.assertFalse(second.exists())
+        self.call("forget_library", path=str(second))
+        self.assertEqual(len(self.call("state")["libraries"]), 1)
+        self.assertTrue(moved.exists())
+        with self.assertRaisesRegex(AssertionError, "is open"):
+            self.call("forget_library", path=str(self.tidy))
+
     def test_library_that_cannot_be_opened(self):
         self.add("a.jpg")
         self.set_up_library()

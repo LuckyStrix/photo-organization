@@ -28,6 +28,7 @@ p { margin: 0 0 14px; max-width: 66ch }
 nav { width: 232px; flex: none; display: flex; flex-direction: column; gap: 4px; padding: 22px 14px; background: var(--side); overflow-y: auto }
 nav .brand { display: flex; align-items: center; gap: 10px; font-weight: 650; padding: 0 8px 16px }
 nav .brand img { width: 30px }
+nav .brand small { display: block; color: var(--soft); font-weight: 400; font-size: 13px }
 nav button { display: flex; justify-content: space-between; align-items: center; text-align: left; border: 0; background: none; padding: 10px 12px }
 nav button[aria-current] { background: var(--bg); font-weight: 650 }
 nav .end { margin-top: auto }

@@ -123,7 +123,7 @@ class Library:
         self.folder = full_path(folder)
         self.data = self.folder / DATA_FOLDER
         if not create and not is_library(self.folder):
-            raise UserError(f"There's no tidy library at {self.folder} yet. Check the name, or scan some photos into it first.")
+            raise UserError(f"There's no tidy library at {self.folder}. If it's on a drive, check that it's plugged in. If it's new, scan some photos into it first.")
         try:
             Path(os_path(self.data)).mkdir(parents=True, exist_ok=True)
             self._lock = _lock(self.data / "lock")

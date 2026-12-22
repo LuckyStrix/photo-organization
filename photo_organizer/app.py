@@ -100,7 +100,8 @@ class App:
     # --- What's going on ---
 
     def state(self):
-        base = {"version": __version__, "aiPossible": ai.possible(), "heicPossible": looks.HEIC_WORKS, "theme": self.config.get("theme", "auto"), "job": self.job}
+        base = {"version": __version__, "aiPossible": ai.possible(), "heicPossible": looks.HEIC_WORKS, "libraries": [{"path": p, "name": Path(p).name or p, "found": is_library(p)} for p in self._remembered()],
+                "theme": self.config.get("theme", "auto"), "job": self.job}
         if self.job and not self.job["finished"]:
             return base  # the library is busy
         with self.lock:
@@ -177,8 +178,8 @@ class App:
             raise UserError(f"Can't open {folder}: {e.strerror}") from e
         return {"free": shutil.disk_usage(existing).free, "isLibrary": known, "hasOtherFiles": crowded}
 
-    def open_library(self, path, sources=(), settings=None):
-        """Open a tidy library, making it if it's new."""
+    def open_library(self, path, sources=(), settings=None, existing=False):
+        """Open a tidy library, making it if it's new. existing: never make one, in case its drive is just unplugged."""
         self.refuse_if_busy()
         folder = full_path(path)
         for source in map(full_path, sources):  # check first, so a mistake doesn't leave a stray library behind
@@ -189,18 +190,36 @@ class App:
             if source.is_relative_to(folder):
                 raise UserError(f"{source} is inside {folder}. Choose a separate place for the tidy library.")
         with self.lock:
-            if self.library:
+            same = self.library and self.library.folder == folder
+            opened = self.library if same else Library(folder, create=not existing)
+            try:
+                for source in sources:
+                    opened.add_source(source)
+            except UserError:
+                if not same:
+                    opened.close()
+                raise
+            if self.library and not same:  # only now, so a failure leaves the current one open
                 self.library.close()
-                self.library = None
-            self.library = Library(folder)
-            self.open_problem = None
-            for source in sources:
-                self.library.add_source(source)
+            self.library, self.open_problem, self.compared = opened, None, {}
             if settings:
                 self.change_settings(settings)
-            self.compared = {}
             self.incoming_new = self._look_in_incoming()
-        self.save_config(library=str(folder))
+            self.save_config(library=str(folder), libraries=[str(folder), *(p for p in self._remembered() if p != str(folder))])
+
+    def _remembered(self):
+        """Every library opened before, latest first."""
+        latest = self.config.get("library")
+        return list(dict.fromkeys(([latest] if latest else []) + self.config.get("libraries", [])))
+
+    def forget_library(self, path):
+        """Take a library off the list. The library itself isn't touched."""
+        if self.library and str(self.library.folder) == path:
+            raise UserError("That library is open. Open another one first.")
+        changes = {"libraries": [p for p in self._remembered() if p != path]}
+        if self.config.get("library") == path:
+            changes["library"] = None
+        self.save_config(**changes)
 
     def add_source(self, path):
         self.library.add_source(path)
@@ -496,9 +515,9 @@ class App:
 ACTIONS = {"state", "folders", "new_folder", "look_at_place", "open_library", "add_source", "remove_source",
            "change_settings", "set_theme", "questions", "read_date", "answer_dates", "list_albums", "make_album",
            "edit_album", "put_in_album", "preview", "preview_folder", "save_report", "show_folder", "start", "stop",
-           "clear_job", "set_incoming", "zips_in", "list_cameras", "camera_photos", "set_clock", "remove_clock_fix",
+           "clear_job", "forget_library", "set_incoming", "zips_in", "list_cameras", "camera_photos", "set_clock", "remove_clock_fix",
            "clean_up", "keep_some", "keep_best_copies", "set_aside", "bring_back", "leave_alone"}
-ANYTIME = {"state", "folders", "new_folder", "look_at_place", "open_library", "set_theme", "read_date", "start", "stop",
+ANYTIME = {"state", "folders", "new_folder", "look_at_place", "open_library", "forget_library", "set_theme", "read_date", "start", "stop",
            "clear_job"}  # the rest need an open library that isn't busy
 
 

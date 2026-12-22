@@ -30,6 +30,10 @@ Get the file for your computer from the [latest release](https://github.com/Luck
 
 To remove it, uninstall it as usual on Windows, or delete the folder on Linux. Your photos and library stay.
 
+## Coming back later
+
+The app opens the last library you used, with its folders, settings, dates and albums. Press **Look for new photos** to pick up anything added since. You can keep several libraries, such as one for family and one for work, and switch between them in Settings.
+
 ## Clean up
 
 After looking through your photos, the app can suggest some to set aside:

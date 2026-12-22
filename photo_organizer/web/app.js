@@ -144,9 +144,12 @@ function setup() {
         p("Photos are copied, and every copy is checked against the original. You'll see the result before anything is copied, and you can undo it.")),
       p("Everything stays on this computer.", "quiet"),
       state.problem && h("div", { className: "card ask" }, h("h3", {}, "Your library couldn't be opened"), p(state.problem),
-        button("Try again", async () => { await call("open_library", { path: state.lastLibrary }); await start(); })),
+        button("Try again", () => openLibrary(state.lastLibrary))),
+      state.libraries.length > 0 && [h("h2", {}, "Your libraries"), libraryList()],
+      state.libraries.length > 0 && h("h2", {}, "Start a new library"),
       actions("Get started"),
-      button("I already have a tidy library", openExisting, "link")],
+      button("I already have a tidy library", openExisting, "link"),
+      state.library && button("Go back to the open library", () => go("home"), "link")],
 
     () => [h("h1", {}, "Where are the messy photos?"),
       p("Add every folder that has photos in it. Folders inside them are included, so one or two big ones are often enough."),
@@ -198,9 +201,25 @@ async function openExisting() {
   const path = await chooseFolder("Open a tidy library", "Choose the folder that Photo Organizer made before.");
   if (!path) return;
   if (!(await call("look_at_place", { path })).isLibrary) throw new Error("That folder isn't a library made by Photo Organizer.");
-  await call("open_library", { path });
+  await openLibrary(path);
+}
+
+async function openLibrary(path) {
+  await call("open_library", { path, existing: true });
+  tab = null;
   await start();
 }
+
+// Every library opened before, to switch between them.
+const libraryList = () => h("ul", { className: "list" }, state.libraries.map(l => h("li", {}, h("div", { className: "grow" }, h("b", {}, l.name),
+  h("div", { className: "small quiet path" }, l.found ? l.path : `${l.path}. Can't be found right now. If it's on a drive, plug it in.`)),
+  l.path === state.library ? h("span", { className: "quiet" }, "Open now") : [button("Open", () => openLibrary(l.path)),
+    button("Forget", async () => {
+      if (!await confirm("Take this library off the list?", "Only the list changes. The library and its photos aren't touched, and you can open it again later.", "Take it off")) return;
+      await call("forget_library", { path: l.path });
+      state = await call("state");
+      if (state.library) await go(); else setup();
+    })])));
 
 // --- Screens ---
 
@@ -229,7 +248,7 @@ async function go(name = screen) {
 
 function drawNav() {
   nav.hidden = false;
-  nav.replaceChildren(h("div", { className: "brand" }, h("img", { src: "icon.svg", alt: "" }), "Photo Organizer"),
+  nav.replaceChildren(h("div", { className: "brand" }, h("img", { src: "icon.svg", alt: "" }), h("span", {}, "Photo Organizer", h("small", { className: "path" }, lastPart(state.library)))),
     ...Object.entries(SCREENS).map(([key, [label, , badge]]) => {
       const count = badge && badge();
       return h("button", { type: "button", className: key === "settings" ? "end" : "", "aria-current": key === screen ? "page" : null,
@@ -625,8 +644,8 @@ function settingsScreen() {
       }),
     h("h2", {}, "Sort photos into"), layoutPicker(state.settings.layout, change),
     h("h2", {}, "Extras"), optionList(state.settings, change), p("Changes apply to photos copied from now on.", "quiet small"),
-    h("h2", {}, "Tidy library"), p(state.library, "path"),
-    h("div", { className: "row" }, button("Open the library folder", () => call("show_folder")), button("Use a different library", openExisting)),
+    h("h2", {}, "Your libraries"), p("Each one remembers its own folders, settings, dates and albums. The app opens the last one you used."), libraryList(),
+    h("div", { className: "row" }, button("Start a new library", () => { drawing++; setup(); }), button("Add one from a folder", openExisting)),
     p(`Photo Organizer ${state.version}`, "quiet small")];
 }
 

@@ -78,6 +78,7 @@ class Copying(LibraryTest):
             self.add(f"Zoë's  & Co/{name}", taken="2010:01:02 03:04:05")
         self.library.settings.rename_files = False
         self.assertEqual(self.copy().copied, 6)
+        self.assertEqual({name.split("/")[0] for name in self.tidy_files()}, {"2010"})  # dates were read
         self.assertTrue(self.check().all_safe)
 
     @unittest.skipIf(os.name == "nt", "Windows doesn't allow these names")

@@ -2,7 +2,6 @@
 
 import base64
 import os
-import subprocess
 import tempfile
 import unittest
 from datetime import datetime
@@ -42,8 +41,8 @@ class LibraryTest(unittest.TestCase):
         if taken:
             tags["DateTimeOriginal"] = taken
         if tags:
-            subprocess.run([exiftool.find(), "-q", "-overwrite_original", *(f"-{k}={v}" for k, v in tags.items()), str(path)],
-                           check=True)
+            with exiftool.ExifTool() as tool:
+                self.assertTrue(tool.write(path, tags))
         os.utime(path, (mtime, mtime))
         return path
 

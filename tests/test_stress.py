@@ -14,7 +14,7 @@ from collections import Counter
 from datetime import datetime, timedelta
 from unittest import mock
 
-from photo_organizer import albums, organize, plan, report, scan
+from photo_organizer import albums, organize, plan, report, review, scan
 from photo_organizer.library import UserError
 
 from .helpers import LibraryTest, jpeg
@@ -59,7 +59,7 @@ class Stress(LibraryTest):
         self.add_files(rng.randint(5, 30))
         scan.scan(self.library)
         actions = [self.add_files, self.rescan, self.copy_now, self.copy_now, self.crash, self.crash, self.copy_folder, self.undo, self.answer,
-                   self.change_album, self.change_settings, self.lose_original]
+                   self.change_album, self.change_settings, self.lose_original, self.set_aside, self.move, self.move]
         for _ in range(12):
             action = rng.choice(actions)
             self.steps.append(action.__name__)
@@ -124,7 +124,7 @@ class Stress(LibraryTest):
             return result
         try:
             with mock.patch(name, interrupted):
-                self.rng.choice([self.copy_now, self.undo])()
+                self.rng.choice([self.copy_now, self.undo, self.move])()
         except KeyboardInterrupt:
             pass
 
@@ -133,6 +133,19 @@ class Stress(LibraryTest):
             organize.undo_last(self.library)
         except UserError:
             pass
+
+    def set_aside(self):
+        ids = [row["id"] for row in self.library.db.execute("SELECT id FROM files WHERE present AND kind != 'sidecar' ORDER BY id")]
+        if ids:
+            choice = self.rng.choice([review.decide, review.decide, review.bring_back])
+            args = [review.ASIDE] if choice is review.decide else []
+            choice(self.library, self.rng.sample(ids, self.rng.randint(1, min(5, len(ids)))), *args)
+
+    def move(self):
+        before = self.labels(self.library.folder)
+        result = organize.move_misplaced(self.library, plan.make_plan(self.library))
+        if not result.failed:
+            self.assertEqual(self.labels(self.library.folder).keys() | before.keys(), self.labels(self.library.folder).keys(), self.steps)
 
     def answer(self):
         if waiting := scan.needs_help(self.library):

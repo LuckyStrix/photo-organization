@@ -9,7 +9,7 @@ from . import settings as settings_module
 from .files import os_path
 
 DATA_FOLDER = ".photo-organizer"
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = """
 CREATE TABLE settings (key TEXT PRIMARY KEY, value TEXT NOT NULL);
@@ -55,6 +55,19 @@ CREATE TABLE album_folders (path TEXT PRIMARY KEY, album_id INTEGER);
 CREATE TABLE clock_fixes (id INTEGER PRIMARY KEY, camera TEXT NOT NULL,
     first TEXT NOT NULL, last TEXT NOT NULL, seconds INTEGER NOT NULL);
 
+-- What was seen by looking at the pictures themselves. See looks.py and ai.py.
+CREATE TABLE looks (
+    hash TEXT PRIMARY KEY,
+    problem TEXT,                    -- why it's thought to be damaged
+    width INTEGER, height INTEGER,
+    shades BLOB, contrast REAL, sharpness REAL,
+    labels TEXT                      -- JSON scores from the AI model, if it's used
+);
+-- What the user decided about suggestions, kept by content. The choices are listed in review.py.
+CREATE TABLE decisions (hash TEXT NOT NULL, choice TEXT NOT NULL, PRIMARY KEY (hash, choice));
+-- Phone exports that were unpacked already.
+CREATE TABLE unpacked (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime REAL NOT NULL);
+
 CREATE TABLE runs (id INTEGER PRIMARY KEY, started TEXT NOT NULL, undone INTEGER NOT NULL DEFAULT 0);
 
 -- What was copied where. original_hash is the source file; final_hash is the finished
@@ -67,7 +80,9 @@ CREATE TABLE copies (
     lead_hash TEXT,                  -- for sidecars: the photo they belong with
     original_hash TEXT NOT NULL,
     final_hash TEXT NOT NULL,
-    state TEXT NOT NULL              -- copying, done, undoing, undone
+    state TEXT NOT NULL,             -- copying, done, undoing, undone
+    date TEXT,                       -- the date it was filed by
+    converted INTEGER NOT NULL DEFAULT 0  -- 1 for a JPG made from an iPhone photo, beside the original
 );
 CREATE INDEX copies_hash ON copies(original_hash);
 """
@@ -87,6 +102,14 @@ UPGRADES = {
         ALTER TABLE files DROP COLUMN user_date;
         ALTER TABLE files DROP COLUMN user_precision;
         UPDATE files SET hash = NULL;  -- read them again, as we now look at more details
+    """,
+    2: """
+        CREATE TABLE looks (hash TEXT PRIMARY KEY, problem TEXT, width INTEGER, height INTEGER,
+            shades BLOB, contrast REAL, sharpness REAL, labels TEXT);
+        CREATE TABLE decisions (hash TEXT NOT NULL, choice TEXT NOT NULL, PRIMARY KEY (hash, choice));
+        CREATE TABLE unpacked (path TEXT PRIMARY KEY, size INTEGER NOT NULL, mtime REAL NOT NULL);
+        ALTER TABLE copies ADD COLUMN date TEXT;
+        ALTER TABLE copies ADD COLUMN converted INTEGER NOT NULL DEFAULT 0;
     """,
 }
 
@@ -178,6 +201,18 @@ class Library:
             db.execute("DELETE FROM sources WHERE path = ?", (path,))
             db.execute("DELETE FROM notices WHERE source = ?", (path,))
             db.execute("UPDATE files SET present = 0 WHERE source = ?", (path,))
+        if self.settings.incoming and Path(self.settings.incoming).is_relative_to(path):
+            self.settings.incoming = ""
+            self.save_settings()
+
+    def set_incoming(self, folder):
+        """The folder where new photos get dropped, which the app looks in whenever it opens."""
+        path = full_path(folder)
+        if not any(path.is_relative_to(source) for source in self.sources()):
+            self.add_source(path)
+            self.scan_finished = False
+        self.settings.incoming = str(path)
+        self.save_settings()
 
     def close(self):
         self.db.close()

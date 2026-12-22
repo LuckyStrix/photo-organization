@@ -9,9 +9,9 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
-from . import dates
+from . import dates, looks
 from .albums import EVENT
-from .files import os_path, safe_name
+from .files import HEIC, JPEG, os_path, safe_name
 from .library import UserError
 
 
@@ -22,6 +22,7 @@ class Item:
     lead: dict       # the photo whose date it uses (often itself)
     lead_hash: str | None  # set for sidecars only
     event_id: int | None = None  # set when it goes in an event's folder
+    converted: bool = False      # make a JPG of it, beside the original
 
 
 @dataclass
@@ -39,7 +40,7 @@ class Plan:
         return dict(sorted(Counter(item.dest.rpartition("/")[0] for item in self.items).items()))
 
     def bytes_needed(self):
-        return sum(item.file["size"] for item in self.items)
+        return sum(item.file["size"] * (4 if item.converted else 1) for item in self.items)  # a JPG can be far bigger than a HEIC
 
 
 # --- Plan ------------------------------------------------------------------
@@ -56,7 +57,9 @@ def make_plan(library):
         albums = {r["id"]: r for r in db.execute("SELECT * FROM albums")}
         album_of = {r["path"]: r["album_id"] for r in db.execute("SELECT * FROM album_folders WHERE album_id IS NOT NULL")}
     media = [r for r in rows if r["kind"] != "sidecar"]
+    aside = {r["hash"] for r in db.execute("SELECT hash FROM decisions WHERE choice = 'aside'")}
     for row in media:
+        row["aside"] = row["hash"] in aside
         nearest = next((str(p) for p in Path(row["path"]).parents if str(p) in album_of), None)
         row["album"] = albums[album_of[nearest]] if nearest else None
 
@@ -75,8 +78,11 @@ def make_plan(library):
             row = keepers[by_id[row["lead_id"]]["hash"]]
         return row
 
-    done = db.execute("SELECT original_hash, lead_hash, dest FROM copies WHERE state = 'done'").fetchall()
-    done_media = {r["original_hash"]: r["dest"] for r in done if not r["lead_hash"]}
+    done = db.execute("SELECT original_hash, lead_hash, dest, date, converted FROM copies WHERE state = 'done'").fetchall()
+    unopenable = {r["hash"] for r in db.execute("SELECT hash FROM looks WHERE problem IS NOT NULL")}
+    has_jpeg = {r["original_hash"] for r in done if r["converted"]}
+    done_media = {r["original_hash"]: r["dest"] for r in done if not r["lead_hash"] and not r["converted"]}
+    done_dates = {r["original_hash"]: r["date"] for r in done if not r["lead_hash"] and not r["converted"]}
     done_sidecars = {(r["lead_hash"], r["original_hash"]): r["dest"] for r in done if r["lead_hash"]}
 
     # Units: a lead photo with everything that travels with it.
@@ -106,20 +112,24 @@ def make_plan(library):
         todo = []
         for row in members:
             row["dest"] = done_sidecars.get((lead_hash, row["hash"])) if row["kind"] == "sidecar" else done_media.get(row["hash"])
+            row["lead"] = lead_hash
             if row["dest"]:
                 plan.already_done.append(row)
             else:
                 todo.append(row)
-        unsure = settings.hold_unsure_dates and (not lead["date"] or lead["date_problem"])
-        if lead["album"] and (lead_hash in done_media or not unsure):
+        jpegs = [row for row in members if settings.convert_heic and looks.HEIC_WORKS and row["hash"] not in unopenable and Path(row["path"]).suffix.lower() in HEIC
+                 and row["hash"] not in has_jpeg and not any(Path(m["path"]).suffix.lower() in JPEG for m in members)]
+        unsure = settings.hold_unsure_dates and (not lead["date"] or lead["date_problem"]) and not lead["aside"]
+        if lead["album"] and not lead["aside"] and (lead_hash in done_media or not unsure):
             place = done_media[lead_hash].rpartition("/")[0] if lead_hash in done_media else \
                 _folder_for(lead, settings, event_folders)
             plan.album_places.setdefault(lead["album"]["id"], set()).add(place)
         if lead_hash in done_media:
             now = done_media[lead_hash].rpartition("/")[0]
-            if unsure or _folder_for(lead, settings, event_folders) != now:
+            redated = done_dates[lead_hash] and done_dates[lead_hash] != lead["date"]
+            if not unsure and (redated or _folder_for(lead, settings, event_folders) != now):
                 plan.misplaced.append(lead)
-        if not todo:
+        if not todo and not jpegs:
             continue
         if unsure and lead_hash not in done_media:
             plan.waiting.extend(todo)
@@ -130,13 +140,15 @@ def make_plan(library):
         else:
             folder = _folder_for(lead, settings, event_folders)
             stem = _stem_for(lead, settings)
-        in_event = lead["album"] and event_folders.get(lead["album"]["id"]) == folder
+        in_event = lead["album"] and not lead["aside"] and event_folders.get(lead["album"]["id"]) == folder
         event_id = lead["album"]["id"] if in_event else None
         endings = _endings(todo, lead)
-        stem = names.claim(folder, stem, endings)
+        stem = names.claim(folder, stem, endings + [".jpg"] * bool(jpegs))
         for row, ending in zip(todo, endings):
             plan.items.append(Item(row, f"{folder}/{stem}{ending}", lead,
                                    lead_hash if row["kind"] == "sidecar" else None, event_id))
+        for row in jpegs[:1]:
+            plan.items.append(Item(row, f"{folder}/{stem}.jpg", lead, None, event_id, converted=True))
     return plan
 
 
@@ -155,7 +167,7 @@ def _event_folders(albums, rows):
     """{album id: folder} for events. Once an event has photos in the library, its folder stays the same."""
     photos = defaultdict(list)
     for row in rows:
-        if row["album"] and row["album"]["type"] == EVENT and row["date"] and not row["date_problem"]:
+        if row["album"] and row["album"]["type"] == EVENT and row["date"] and not row["date_problem"] and not row["aside"]:
             photos[row["album"]["id"]].append(row)
     return {id: albums[id]["folder"] or f"{_year(row)}/{_date_text(row)} {safe_name(albums[id]['name'], 60)}"
             for id, group in photos.items() for row in [_first_of_event(group)]}
@@ -190,6 +202,8 @@ def _date_text(row):
 
 
 def _folder_for(row, settings, event_folders):
+    if row["aside"]:
+        return f"Set Aside/{_year(row)}" if row["date"] and not row["date_problem"] else "Set Aside/Date Unknown"
     if not row["date"] or row["date_problem"]:
         return "Date Unknown"
     year, album = _year(row), row["album"]

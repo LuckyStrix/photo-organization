@@ -60,6 +60,13 @@ Designs for features that aren't built yet. Each is optional, works offline once
 - Afterwards, check that the length matches to within a second and that the file decodes without errors.
 - Download ffmpeg only when the feature is switched on, and verify its checksum. Review the licence of the exact build first, as H.264 encoders are often GPL.
 
+## 6. Smaller ideas
+
+- **Blurry photos:** measuring sharpness rated hazy mountains the same as a real accidental shot, and the AI model flagged good family photos. It needs a better method before it's worth having.
+- **iCloud's `Photo Details.csv`:** could give dates to photos that have none inside.
+- **Google Takeout as `.tgz`:** only `.zip` is unpacked now.
+- **Damaged videos other than MP4 and MOV:** would need ffmpeg.
+
 ## Suggested order
 
 Event grouping by time, then place names, location grouping, and faces. Video conversion is independent.

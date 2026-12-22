@@ -4,10 +4,10 @@ The page is served only to this computer, and every request must carry a secret 
 startup, so neither other computers nor other web pages can use it.
 """
 
-import io
 import json
 import mimetypes
 import os
+import re
 import secrets
 import shutil
 import sqlite3
@@ -24,7 +24,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
 
-from . import __version__, albums, dates, files, organize, plan, report, scan
+from . import __version__, ai, albums, backup, dates, exports, files, looks, organize, plan, report, review, scan
 from .library import Library, UserError, full_path, is_library
 from .settings import LAYOUTS
 
@@ -52,7 +52,9 @@ class App:
         self.starting = threading.Lock()
         self.library = None
         self.job = None  # {"name", "done", "total", "message", "result", "error", "finished"}
-        self.current_plan = None
+        self.current_plan = self.current_review = None
+        self.compared = {}  # remembers which pictures are alike, as comparing them takes a while
+        self.incoming_new = 0
         self.stop_requested = False
         self.last_request = time.monotonic()
         self.config_file = config_folder() / "config.json"
@@ -64,6 +66,7 @@ class App:
         if folder := self.config.get("library"):
             try:
                 self.library = Library(folder, create=False)
+                self.incoming_new = self._look_in_incoming()
             except (UserError, sqlite3.Error) as e:
                 self.open_problem = str(e)
 
@@ -77,6 +80,15 @@ class App:
             self.current_plan = plan.make_plan(self.library)
         return self.current_plan
 
+    def suggestions(self):
+        if not self.current_review:
+            self.current_review = review.review(self.library, self.ready(), self.compared)
+        return self.current_review
+
+    def forget(self):
+        """Something changed, so work the plan and suggestions out again when they're next needed."""
+        self.current_plan = self.current_review = None
+
     def save_config(self, **changes):
         self.config.update(changes)
         try:
@@ -88,16 +100,18 @@ class App:
     # --- What's going on ---
 
     def state(self):
-        base = {"version": __version__, "theme": self.config.get("theme", "auto"), "job": self.job}
+        base = {"version": __version__, "aiPossible": ai.possible(), "heicPossible": looks.HEIC_WORKS, "theme": self.config.get("theme", "auto"), "job": self.job}
         if self.job and not self.job["finished"]:
             return base  # the library is busy
         with self.lock:
             if not self.library:
                 return base | {"library": None, "problem": self.open_problem, "lastLibrary": self.config.get("library")}
+            base["lastBackup"] = self.config.get("backup")
             db = self.library.db
             base |= {
                 "library": str(self.library.folder), "sources": self.library.sources(),
                 "settings": vars(self.library.settings), "layouts": LAYOUTS, "scanned": self.library.scan_finished,
+                "incomingNew": self.incoming_new, "zips": exports.waiting(self.library),
                 "copied": db.execute("SELECT count(*) FROM copies WHERE state = 'done'").fetchone()[0],
                 "canUndo": bool(db.execute("SELECT 1 FROM runs WHERE NOT undone AND EXISTS (SELECT 1 FROM copies "
                                            "WHERE run_id = runs.id AND state = 'done')").fetchone())}
@@ -107,7 +121,7 @@ class App:
                     "found": db.execute("SELECT count(*) FROM files WHERE present AND kind != 'sidecar'").fetchone()[0],
                     "ready": len(ready.items), "waiting": len(scan.needs_help(self.library)),
                     "duplicates": len(ready.duplicates), "albums": len(albums.albums(self.library)),
-                    "misplaced": len(ready.misplaced)}
+                    "misplaced": len(ready.misplaced), "cleanUp": sum(self._suggestion_counts().values())}
             return base
 
     # --- Setup ---
@@ -184,6 +198,8 @@ class App:
                 self.library.add_source(source)
             if settings:
                 self.change_settings(settings)
+            self.compared = {}
+            self.incoming_new = self._look_in_incoming()
         self.save_config(library=str(folder))
 
     def add_source(self, path):
@@ -192,12 +208,32 @@ class App:
 
     def remove_source(self, path):
         self.library.remove_source(path)
+        self.incoming_new = self._look_in_incoming()
+
+    def set_incoming(self, path=None):
+        if path:
+            self.library.set_incoming(path)
+        else:
+            self.library.settings.incoming = ""
+            self.library.save_settings()
+        self.incoming_new = self._look_in_incoming()
+
+    def _look_in_incoming(self):
+        """How many files in the incoming folder haven't been scanned yet."""
+        folder = self.library.settings.incoming
+        if not folder or not os.path.isdir(files.os_path(folder)):
+            return 0
+        known = {(r["path"], r["size"], r["mtime"]) for r in self.library.db.execute("SELECT path, size, mtime FROM files WHERE present")}
+        return sum((path, size, mtime) not in known for _, path, _, size, mtime in scan.list_files(folder)[0])
+
+    def zips_in(self, path):
+        return {"zips": exports.zips_in(path), "target": str(exports.default_folder(self.library))}
 
     def change_settings(self, settings):
         current = vars(self.library.settings)
         for name, value in settings.items():
-            valid = value in LAYOUTS if name == "layout" else isinstance(value, bool)
-            if name not in current or not valid:
+            valid = value in LAYOUTS if name == "layout" else isinstance(value, bool) and isinstance(current.get(name), bool)
+            if not valid:
                 raise UserError(f"Can't change the setting {name}.")
             setattr(self.library.settings, name, value)
         self.library.save_settings()
@@ -232,6 +268,94 @@ class App:
         else:
             guess = self._typed_date(text)
             scan.set_date(self.library, ids, guess.when, guess.precision)
+
+    # --- Clocks ---
+
+    def list_cameras(self):
+        found = scan.cameras(self.library)
+        fixes = [{"id": f["id"], "camera": f["camera"], "first": f["first"][:10], "last": f["last"][:10], "shift": _shift_text(f["seconds"])}
+                 for f in self.library.db.execute("SELECT * FROM clock_fixes ORDER BY id")]
+        return {"fixes": fixes, "cameras": [{"camera": camera, "count": len(rows), "first": str(rows[0]["taken"])[:10], "last": str(rows[-1]["taken"])[:10]}
+                                            for camera, rows in found.items()]}
+
+    def camera_photos(self, camera):
+        return [_photo(row) | {"taken": f"{row['taken']:%Y-%m-%d %H:%M}"} for row in scan.cameras(self.library).get(camera, ())]
+
+    def set_clock(self, camera, id, text, everything=False, save=False):
+        """What correcting a camera's clock would do, judging by one photo whose real date is known. Does it if save is set."""
+        rows = scan.cameras(self.library).get(camera, [])
+        example = next((row for row in rows if row["id"] == id), None)
+        if not example:
+            raise UserError("Choose a photo first.")
+        time_part = re.search(r"\b(\d{1,2}):(\d{2})(?::\d{2})? *([ap]m)?$", text.strip(), re.I)
+        guess = self._typed_date(text[:text.rindex(time_part[0])] if time_part else text)
+        if guess.precision != dates.DAY:
+            raise UserError("Give the full date, such as 14 June 2009, and the time too if you know it, such as 14 June 2009 15:30.")
+        clock = example["taken"].time()
+        if time_part:
+            hour, minute, half = int(time_part[1]), int(time_part[2]), (time_part[3] or "").lower()
+            if hour > (12 if half else 23) or minute > 59 or half and not hour:
+                raise UserError("That isn't a time. Try something like 15:30 or 3:30 pm.")
+            clock = clock.replace(hour=hour % 12 + 12 * (half == "pm") if half else hour, minute=minute, second=0)
+        shift = dates.datetime.combine(guess.when.date(), clock) - example["taken"]
+        chosen = rows if everything else scan.same_stretch(rows, id)
+        first, last = chosen[0]["taken"], chosen[-1]["taken"]
+        if not shift:
+            raise UserError("That's the date it already has, so there's nothing to correct.")
+        if not dates.is_possible(first + shift) or not dates.is_possible(last + shift):
+            raise UserError("That would give some photos a date that can't be right, such as one in the future.")
+        if save:
+            scan.fix_clock(self.library, camera, first, last, shift)
+        return {"count": len(chosen), "total": len(rows), "shift": _shift_text(shift.total_seconds()),
+                "from": f"{first:%Y-%m-%d} to {last:%Y-%m-%d}", "to": f"{first + shift:%Y-%m-%d} to {last + shift:%Y-%m-%d}"}
+
+    def remove_clock_fix(self, id):
+        scan.remove_clock_fix(self.library, id)
+
+    # --- Clean up ---
+
+    def _suggestion_counts(self):
+        found = self.suggestions()
+        return {"damaged": len(found["damaged"]), "same": len(found["same"]), "moments": len(found["moments"]),
+                "junk": sum(map(len, found["junk"].values()))}
+
+    def clean_up(self, limit=60):
+        """Suggestions to show. Long lists are cut to the limit, and the rest follow as the user works through them."""
+        found = self.suggestions()
+        return {"counts": self._suggestion_counts() | {"aside": len(found["aside"])},
+                "damaged": [_photo(p) | _details(p) | {"why": p["look"]["problem"], "good": good and good["path"]} for p, good in found["damaged"][:limit]],
+                **{kind: [[_photo(p) | _details(p) for p in group] for group in found[kind][:limit]] for kind in ("same", "moments")},
+                "junk": [{"reason": reason, "photos": [_photo(p) | _details(p) for p in photos]} for reason, photos in sorted(found["junk"].items())],
+                "aside": [_photo(p) | _details(p) for p in found["aside"]]}
+
+    def keep_some(self, keep, aside, same=False):
+        """Settle a group. same: they're copies of one picture, so they can share a date."""
+        if not keep:
+            raise UserError("Keep at least one.")
+        if same:
+            review.share_dates(self.library, [(keep, aside)])
+        review.keep_some(self.library, keep, aside)
+
+    def keep_best_copies(self):
+        """Take the suggestion for every group of copies of the same picture."""
+        groups = [([best["id"]], [p["id"] for p in rest]) for best, *rest in self.suggestions()["same"]]
+        if not groups:
+            return {"groups": 0}
+        review.share_dates(self.library, groups)
+        review.keep_some(self.library, [id for keep, _ in groups for id in keep], [id for _, aside in groups for id in aside])
+        return {"groups": len(groups)}
+
+    def set_aside(self, ids):
+        review.decide(self.library, ids, review.ASIDE)
+
+    def bring_back(self, ids):
+        review.bring_back(self.library, ids)
+
+    def leave_alone(self, ids, about):
+        choices = {"damaged": review.NOT_DAMAGED, "junk": review.NOT_JUNK}
+        if about not in choices:
+            raise UserError("Unknown choice.")
+        review.decide(self.library, ids, choices[about])
 
     # --- Albums ---
 
@@ -286,7 +410,8 @@ class App:
     # --- Long jobs ---
 
     def start(self, name, **options):
-        jobs = {"scan": self._scan, "copy": self._copy, "check": self._check, "undo": self._undo}
+        jobs = {"scan": self._scan, "copy": self._copy, "check": self._check, "undo": self._undo, "move": self._move,
+                "unpack": self._unpack, "backup": self._backup}
         if name not in jobs:
             raise UserError("Unknown job.")
         with self.starting:  # not self.lock, which a running job holds until it ends
@@ -316,11 +441,27 @@ class App:
             changes["error"] = "Stopped. Nothing was damaged, and you can carry on whenever you like."
         except BaseException as e:
             changes["error"] = explain(e)
-        self.current_plan = None
+        self.forget()
         self.job = self.job | changes | {"finished": True}
 
     def _scan(self, progress):
         scan.scan(self.library, progress)
+        self.incoming_new = self._look_in_incoming()
+        problem = ai.run(self.library, config_folder() / "models", progress)
+        self.forget()
+        self.suggestions()  # so that the next screen opens quickly
+        return {"problem": problem}
+
+    def _move(self, progress):
+        return vars(organize.move_misplaced(self.library, plan.make_plan(self.library), progress))
+
+    def _unpack(self, progress, paths):
+        return exports.unpack(self.library, paths, progress) | self._scan(progress)
+
+    def _backup(self, progress, path):
+        result = backup.check(self.library, path, progress)
+        self.save_config(backup=str(full_path(path)))
+        return vars(result) | {"all_safe": result.all_safe, "missing_count": len(result.missing), "missing": result.missing[:200]}
 
     def _copy(self, progress, missing=False):
         if missing:
@@ -336,8 +477,8 @@ class App:
 
     # --- Pictures ---
 
-    def thumbnail(self, id):
-        """(content type, bytes) of a small picture, or None if there's no way to show it."""
+    def thumbnail(self, id, side=320):
+        """A small picture as JPEG, or None if there's no way to show it."""
         if not self.lock.acquire(timeout=2):
             return None  # busy with a job
         try:
@@ -347,14 +488,7 @@ class App:
         if not row or row["kind"] not in ("image", "raw"):
             return None
         try:
-            from PIL import Image, ImageOps
-            with Image.open(files.os_path(row["path"])) as image:
-                image.draft("RGB", (640, 640))
-                image = ImageOps.exif_transpose(image).convert("RGB")
-                image.thumbnail((320, 320))
-                out = io.BytesIO()
-                image.save(out, "JPEG", quality=80)
-                return "image/jpeg", out.getvalue()
+            return looks.small_picture(row["path"], side)
         except Exception:  # many formats, many ways to be damaged; a missing picture is no problem
             return None
 
@@ -362,13 +496,15 @@ class App:
 ACTIONS = {"state", "folders", "new_folder", "look_at_place", "open_library", "add_source", "remove_source",
            "change_settings", "set_theme", "questions", "read_date", "answer_dates", "list_albums", "make_album",
            "edit_album", "put_in_album", "preview", "preview_folder", "save_report", "show_folder", "start", "stop",
-           "clear_job"}
+           "clear_job", "set_incoming", "zips_in", "list_cameras", "camera_photos", "set_clock", "remove_clock_fix",
+           "clean_up", "keep_some", "keep_best_copies", "set_aside", "bring_back", "leave_alone"}
 ANYTIME = {"state", "folders", "new_folder", "look_at_place", "open_library", "set_theme", "read_date", "start", "stop",
            "clear_job"}  # the rest need an open library that isn't busy
 
 
 CHANGES = {"open_library", "add_source", "remove_source", "change_settings", "answer_dates", "make_album", "edit_album",
-           "put_in_album"}  # these make the current plan out of date
+           "put_in_album", "set_incoming", "set_clock", "remove_clock_fix", "keep_some", "keep_best_copies", "set_aside",
+           "bring_back", "leave_alone"}  # these make the current plan out of date
 
 
 def explain(error):
@@ -394,6 +530,20 @@ def _is_visible_folder(entry):
 def _photo(row):
     guess = dates.Guess(dates.datetime.fromisoformat(row["date"]), row["precision"], "").describe() if row["date"] else None
     return {"id": row["id"], "name": Path(row["path"]).name, "problem": row["date_problem"], "guess": guess}
+
+
+def _details(photo):
+    look = photo["look"]
+    return {"size": photo["size"], "width": look.get("width"), "height": look.get("height"), "folder": str(Path(photo["path"]).parent)}
+
+
+def _shift_text(seconds):
+    """'2 years and 30 days later', near enough to recognize."""
+    days, rest = divmod(abs(int(seconds)), 86400)
+    years, days = divmod(days, 365)
+    amounts = [(years, "year"), (days, "day"), (rest // 3600, "hour"), (rest % 3600 // 60, "minute")]
+    words = [f"{n} {word}{'' if n == 1 else 's'}" for n, word in amounts if n][:2]
+    return f"{' and '.join(words) or 'less than a minute'} {'later' if seconds > 0 else 'earlier'}"
 
 
 def make_server(app):
@@ -428,8 +578,9 @@ def make_server(app):
                 if not self.allowed(query.get("t", [""])[0]):
                     return self.reply(403, b"{}")
                 id = query.get("id", [""])[0]
-                picture = app.thumbnail(int(id)) if id.isdecimal() else None
-                return self.reply(200, picture[1], picture[0], "private, max-age=3600") if picture else self.reply(404, b"")
+                side = 1600 if query.get("big") else 320
+                picture = app.thumbnail(int(id), side) if id.isdecimal() else None
+                return self.reply(200, picture, "image/jpeg", "private, max-age=3600") if picture else self.reply(404, b"")
             name = "index.html" if url.path == "/" else url.path.lstrip("/")
             if name not in ("index.html", "style.css", "app.js", "icon.svg"):
                 return self.reply(404, b"")
@@ -455,7 +606,7 @@ def make_server(app):
             except Exception as e:
                 reply = {"error": explain(e)}
             if name in CHANGES:
-                app.current_plan = None
+                app.forget()
             self.reply(200, json.dumps(reply).encode())
 
     server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)

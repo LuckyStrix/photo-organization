@@ -20,6 +20,12 @@ class Settings:
     copy_sidecars: bool = True            # keep .xmp, .aae and Google .json files with their photo
     flag_date_conflicts: bool = True      # ask when a photo's dates disagree
     hold_unsure_dates: bool = True        # wait for an answer instead of using "Date Unknown"
+    find_damaged: bool = True             # look for photos that are cut short or don't open
+    find_similar: bool = True             # look for smaller or turned copies, and photos taken moments apart
+    find_junk: bool = True                # look for screenshots, tiny pictures and blank photos
+    use_ai: bool = False                  # also recognize receipts, documents and memes, with a model that's downloaded once
+    convert_heic: bool = False            # put a JPG beside each iPhone photo
+    incoming: str = ""                    # a folder to look in for new photos whenever the app opens
 
     def __post_init__(self):
         if self.layout not in LAYOUTS:

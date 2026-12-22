@@ -85,6 +85,53 @@ class AppTest(LibraryTest):
         self.assertEqual(self.run_job("undo")["removed"], 3)
         self.assertEqual(self.snapshot(), before)
 
+    def test_clean_up_requests(self):
+        from .test_cleanup import picture
+        self.add("Trip/a.jpg", picture(1, taken="2010:01:02 03:04:05", camera="PowerShot"))
+        self.add("Trip/small.jpg", picture(1, size=(320, 240)))
+        self.add("Trip/b.jpg", picture(2, taken="2010:01:05 03:04:05", camera="PowerShot"))
+        self.add("Screenshot_1.png", picture(3, form="PNG"))
+        self.set_up_library()
+        self.assertEqual(self.call("state")["counts"]["cleanUp"], 2)
+        self.assertEqual(self.call("keep_best_copies"), {"groups": 1})
+        self.assertEqual(self.call("keep_best_copies"), {"groups": 0})
+        [junk] = self.call("clean_up")["junk"]
+        self.call("set_aside", ids=[p["id"] for p in junk["photos"]])
+        view = self.call("clean_up")
+        self.assertEqual(sorted(p["name"] for p in view["aside"]), ["Screenshot_1.png", "small.jpg"])
+        self.assertEqual(self.run_job("copy")["copied"], 4)
+        self.call("bring_back", ids=[p["id"] for p in view["aside"] if p["name"] == "small.jpg"])
+        self.assertEqual(self.run_job("move")["moved"], 0 if self.call("state")["counts"]["waiting"] else 1)
+
+        [camera] = self.call("list_cameras")["cameras"]
+        photos = self.call("camera_photos", camera=camera["camera"])
+        change = {"camera": camera["camera"], "id": photos[0]["id"], "text": "2 January 2012 3:04 am"}
+        self.assertEqual(self.call("set_clock", **change)["to"], "2012-01-02 to 2012-01-05")
+        self.assertEqual(self.call("list_cameras")["fixes"], [])  # that was only a preview
+        self.call("set_clock", **change, save=True)
+        [fix] = self.call("list_cameras")["fixes"]
+        self.call("remove_clock_fix", id=fix["id"])
+        for text in ("2012", "2 January 2012 25:00", "soon", "2 January 2090"):
+            with self.subTest(text), self.assertRaises(AssertionError) as caught:
+                self.call("set_clock", **change | {"text": text})
+            self.assertNotIn("unexpected", str(caught.exception))
+        status, content = self.request("GET", f"/picture?id={photos[0]['id']}&t={self.token}&big=1")
+        self.assertEqual((status, content[:2]), (200, b"\xff\xd8"))
+
+    def test_incoming_folder(self):
+        self.add("a.jpg")
+        incoming = self.root / "incoming"
+        incoming.mkdir()
+        self.set_up_library()
+        self.call("set_incoming", path=str(incoming))
+        self.run_job("scan")
+        (incoming / "new.jpg").write_bytes(b"\xff\xd8 new")
+        self.app.library.close()
+        self.open_app()
+        self.assertEqual(self.call("state")["incomingNew"], 1)
+        self.run_job("scan")
+        self.assertEqual(self.call("state")["incomingNew"], 0)
+
     def test_remembers_the_library(self):
         self.add("a.jpg")
         self.set_up_library()

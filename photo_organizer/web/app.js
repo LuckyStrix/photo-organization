@@ -105,12 +105,18 @@ const OPTIONS = [
   ["preselect_events", "Suggest albums from folder names", "A folder called “2009-06 Lake Trip” starts out as an album. You can change them all."],
   ["flag_date_conflicts", "Ask when a photo's dates disagree", "For example, the camera says 2004 but the folder says 2003."],
   ["hold_unsure_dates", "Hold photos back until their date is settled", "When off, they go in a folder called “Date Unknown”."],
+  ["find_damaged", "Look for damaged photos", "Finds photos that are cut short or don't open, and any good copies of them."],
+  ["find_similar", "Look for similar photos", "Finds smaller or turned copies, and several shots of the same moment. You choose which to keep."],
+  ["find_junk", "Look for things that aren't really photos", "Such as screenshots, tiny pictures from websites and blank shots. Nothing is removed unless you agree."],
+  ["use_ai", "Use AI to spot receipts, documents and memes", "Downloads 99 MB once. It runs on this computer, and your photos are never sent anywhere. Adds about an hour for every 40,000 photos."],
+  ["convert_heic", "Add a JPG beside each iPhone photo", "HEIC photos don't open on some computers. The original is kept too, so this uses more space."],
   ["copy_sidecars", "Keep the small files that belong with photos", "Edits from Apple and Adobe apps, and details from Google Photos."],
   ["camera_in_names", "Add the camera to each name", "Such as 2009-06-14_153022_Canon-S230.jpg."],
 ];
 
 function optionList(values, change) {
-  return OPTIONS.map(([key, title, text]) => h("label", { className: "option" },
+  const possible = { use_ai: state.aiPossible, convert_heic: state.heicPossible };
+  return OPTIONS.filter(([key]) => possible[key] !== false).map(([key, title, text]) => h("label", { className: "option" },
     h("input", { type: "checkbox", id: key, checked: values[key], onchange: e => change(key, e.target.checked) }),
     h("span", {}, title, h("small", {}, text))));
 }
@@ -125,7 +131,8 @@ function layoutPicker(value, change) {
 
 function setup() {
   const defaults = { layout: "albums", rename_files: true, save_dates_in_photos: true, preselect_events: true,
-    flag_date_conflicts: true, hold_unsure_dates: true, copy_sidecars: true, camera_in_names: false };
+    flag_date_conflicts: true, hold_unsure_dates: true, copy_sidecars: true, camera_in_names: false,
+    find_damaged: true, find_similar: true, find_junk: true, use_ai: false, convert_heic: false };
   const plan = { sources: [], library: null, place: null, settings: defaults };
   let step = 0;
   nav.hidden = true;
@@ -199,12 +206,14 @@ async function openExisting() {
 
 const SCREENS = {
   home: ["Overview", home], dates: ["Dates", datesScreen, () => state.counts?.waiting], albums: ["Albums", albumsScreen],
+  cleanUp: ["Clean up", cleanUpScreen],
   preview: ["Preview and copy", previewScreen], check: ["Check", checkScreen], settings: ["Settings", settingsScreen],
 };
 
 async function go(name = screen) {
   const ticket = ++drawing;
   toastBox.hidden = true;
+  const place = name === screen ? main.scrollTop : 0;  // stay put after answering something
   screen = name;
   state = await call("state");
   if (state.job) return watch();
@@ -215,7 +224,7 @@ async function go(name = screen) {
   catch (error) { content = [h("h1", {}, SCREENS[name][0]), h("div", { className: "card ask" }, p(error.message)), button("Scan again", () => run("scan"), "main")]; }
   if (ticket !== drawing) return;  // the user has moved on
   main.replaceChildren(...content.flat(9).filter(c => c != null && c !== false));
-  main.scrollTop = 0;
+  main.scrollTop = place;
 }
 
 function drawNav() {
@@ -240,6 +249,7 @@ function home() {
   let step;
   if (!state.sources.length) step = next("Add a folder", "Choose the folders that have your messy photos.", "Choose folders", () => go("settings"));
   else if (!state.scanned) step = next("Look through your photos", "This finds every photo and works out when it was taken. Nothing is copied yet.", "Start looking", () => run("scan"));
+  else if (state.incomingNew) step = next(`${plural(state.incomingNew, "new file")} in your incoming folder`, "Look through them to add them to your library.", "Look through them", () => run("scan"));
   else if (c.waiting) step = next(`${plural(c.waiting, "photo needs", "photos need")} a date`, "The clues disagree, or there aren't any. You can often answer for a whole folder at once.", "Look at the dates", () => go("dates"));
   else if (c.ready) step = next(`${plural(c.ready, "file is", "files are")} ready to copy`, "Check the albums if you like, then see where everything will go.", "See the preview", () => go("preview"));
   else step = next("Everything is sorted", "Added new photos to your folders? Look again and they'll be picked up.", "Look for new photos", () => run("scan"));
@@ -248,20 +258,182 @@ function home() {
       figure(c.duplicates, "extra copies skipped"), figure(c.albums, c.albums === 1 ? "album" : "albums")),
     c?.waiting > 0 && c.ready > 0 && p(`You don't have to do the dates first. ${plural(c.ready, "file is", "files are")} ready to copy now, and the rest can wait.`),
     c?.misplaced > 0 && h("div", { className: "card ask" }, h("h3", {}, `${plural(c.misplaced, "photo", "photos")} in the library would go somewhere else now`),
-      p("You've changed a date, album or setting since they were copied. To place them again, undo the last copy, then copy again.")),
+      p("You've changed a date, album, setting or choice since they were copied."), button("Move them now", () => run("move"))),
+    state.zips.length > 0 && h("div", { className: "card ask" }, h("h3", {}, `${plural(state.zips.length, ".zip file")} found in your folders`),
+      p("Google Takeout and iCloud give you photos this way. They need unpacking before the photos inside can be seen."),
+      button("Choose what to unpack", () => unpackDialog(state.zips))),
+    c?.cleanUp > 0 && h("div", { className: "card" }, h("h3", {}, "You could tidy up a little"),
+      p(`There ${c.cleanUp === 1 ? "is 1 suggestion" : `are ${number(c.cleanUp)} suggestions`}, such as extra copies of the same picture. It's optional.`), button("See the suggestions", () => go("cleanUp"))),
     h("h2", {}, "Folders being organized"),
     h("ul", { className: "list" }, state.sources.map(s => h("li", { className: "path" }, s))),
-    h("div", { className: "row" }, state.scanned && button("Look for new photos", () => run("scan")),
+    h("div", { className: "row" }, state.scanned && button("Look for new photos", () => run("scan")), button("Add a phone export", () => unpackDialog()),
       button("Open the library folder", () => call("show_folder")))];
+}
+
+// Unpacks .zip files from Google or Apple. Without a list, asks where they are.
+async function unpackDialog(paths) {
+  let found, target;
+  const read = async path => { const r = await call("zips_in", { path }); target = r.target; return r.zips; };
+  if (paths) {
+    const folders = [...new Set(paths.map(path => path.slice(0, path.length - lastPart(path).length)))];
+    found = (await Promise.all(folders.map(read))).flat().filter(z => paths.includes(z.path));
+  } else {
+    const folder = await chooseFolder("Where are the .zip files?", "Open the folder with the files you downloaded from Google Takeout or iCloud. It's often Downloads.");
+    if (!folder) return;
+    found = await read(folder);
+  }
+  if (!found.length) throw new Error("There are no .zip files in that folder.");
+  const picked = new Set(found.filter(z => z.photos).map(z => z.path));
+  const chosen = await ask(close => [h("h1", {}, "Which ones should be unpacked?"),
+    p("If an export came in several parts, unpack them all together. The .zip files aren't changed."),
+    h("div", { className: "scroll" }, found.map(z => h("label", { className: "option" },
+      h("input", { type: "checkbox", checked: picked.has(z.path), disabled: !z.photos, onchange: e => e.target.checked ? picked.add(z.path) : picked.delete(z.path) }),
+      h("span", { className: "path" }, lastPart(z.path), h("small", {}, z.photos == null ? "Doesn't open. The download may not have finished." : z.photos ? `${plural(z.photos, "photo or video", "photos and videos")}, ${gigabytes(z.bytes)}` : "No photos inside"))))),
+    p(`They'll go in ${target}`, "small quiet path"),
+    h("div", { className: "row" }, button("Unpack", () => { if (!picked.size) throw new Error("Tick at least one."); close([...picked]); }, "main"), button("Cancel", () => close()))]);
+  if (chosen) await run("unpack", { paths: chosen });
 }
 
 async function datesScreen() {
   const groups = await call("questions");
+  const clock = h("div", { className: "row top" }, button("A camera's clock was wrong", () => clockScreen()));
   if (!groups.length) return [h("h1", {}, "Dates"), h("div", { className: "card good" }, h("h3", {}, "No questions left"), p("Every photo has a date.")),
-    button("See the preview", () => go("preview"), "main")];
+    button("See the preview", () => go("preview"), "main"), clock];
   return [h("h1", {}, "When were these taken?"),
-    p("The app wasn't sure about these, so it's asking. One answer covers the whole folder, unless you pick out certain photos."), groups.map(dateCard)];
+    p("The app wasn't sure about these, so it's asking. One answer covers the whole folder, unless you pick out certain photos."), groups.map(dateCard), clock];
 }
+
+// --- A camera whose clock was wrong ---
+
+const show = (...content) => { main.replaceChildren(...content.flat(9).filter(Boolean)); main.scrollTop = 0; };
+
+async function clockScreen() {
+  drawing++;
+  const { cameras, fixes } = await call("list_cameras");
+  show(h("h1", {}, "Which camera had the wrong date?"),
+    p("If you know when one of its photos was really taken, the app can correct the others by the same amount."),
+    h("ul", { className: "list" }, cameras.map(c => h("li", {}, h("div", { className: "grow" }, h("b", {}, c.camera),
+      h("div", { className: "small quiet" }, `${plural(c.count, "photo")}, dated ${c.first === c.last ? c.first : `${c.first} to ${c.last}`}`)), button("Choose", () => clockPhotos(c.camera)))),
+      !cameras.length && h("li", { className: "quiet" }, "None of your photos say which camera took them.")),
+    fixes.length > 0 && [h("h2", {}, "Corrections you've made"), h("ul", { className: "list" }, fixes.map(f => h("li", {}, h("div", { className: "grow" }, h("b", {}, f.camera),
+      h("div", { className: "small quiet" }, `Photos dated ${f.first} to ${f.last} are now ${f.shift}`)), button("Remove", async () => { await call("remove_clock_fix", { id: f.id }); await clockScreen(); }))))],
+    button("Back to dates", () => go("dates")));
+}
+
+async function clockPhotos(camera) {
+  const all = await call("camera_photos", { camera });
+  let picked = null, latest = 0;
+  const input = h("input", { type: "text", placeholder: "14 June 2009 15:30", id: "real-date" }), meaning = h("div", { className: "card", hidden: true, role: "status" });
+  const everything = h("input", { type: "checkbox", onchange: () => look() });
+  const details = () => ({ camera, id: picked.id, text: input.value, everything: everything.checked });
+  const save = button("Correct them", async () => {
+    const done = await call("set_clock", { ...details(), save: true });
+    await go("dates");
+    toast(`Corrected the date of ${plural(done.count, "photo")}.`);
+  }, "main");
+  save.disabled = true;
+  async function look() {
+    const ticket = ++latest;
+    save.disabled = meaning.hidden = true;
+    if (!picked || !input.value.trim()) return;
+    let text;
+    try {
+      const r = await call("set_clock", details());
+      if (ticket !== latest) return;
+      text = [h("b", {}, `${plural(r.count, "photo")} will be dated ${r.shift}.`), p(`${r.from} becomes ${r.to}.`),
+        r.count < r.total && p(`The other ${number(r.total - r.count)} from this camera were taken over a month before or after, so they stay as they are.`, "small quiet")];
+      save.disabled = false;
+    } catch (e) { if (ticket !== latest) return; text = [p(e.message)]; }
+    meaning.replaceChildren(...text.filter(Boolean));
+    meaning.hidden = false;
+  }
+  input.addEventListener("input", look);
+  const grid = photoGrid(all, photo => {
+    picked = photo;
+    grid.querySelectorAll(".photo").forEach(el => el.setAttribute("aria-pressed", el.dataset.id === String(photo.id)));
+    look();
+  }, x => x.taken);
+  show(h("h1", {}, camera), p("Press a photo whose real date you know. A birthday or holiday is a good choice."), grid,
+    h("h2", {}, h("label", { htmlFor: "real-date" }, "When was it really taken?")), input, p("Leave out the time if you don't know it.", "small quiet"),
+    h("label", { className: "option" }, everything, h("span", {}, "Correct every photo from this camera", h("small", {}, "Otherwise, only the ones taken around the same time as this one."))),
+    meaning, h("div", { className: "row top" }, save, button("Back", () => clockScreen())));
+}
+
+// Photos to press, a few at a time. Not redrawn when one is pressed.
+function photoGrid(all, press, label = null) {
+  const photos = h("div", { className: "photos" }), more = button("", () => add(), "link");
+  let shown = 0;
+  function add() {
+    photos.append(...all.slice(shown, shown += 48).map(photo => h("button", { type: "button", className: label ? "photo long" : "photo", title: `${photo.name}\n${photo.folder || ""}`, "data-id": photo.id, "aria-pressed": "false",
+      onclick: e => press(photo, e.currentTarget) }, picture(photo.id), h("span", {}, label ? label(photo) : photo.name))));
+    more.hidden = shown >= all.length;
+    more.textContent = `Show more (${number(Math.max(0, all.length - shown))} left)`;
+  }
+  add();
+  return h("div", {}, photos, more);
+}
+
+// --- Clean up ---
+
+let tab = null;
+const TABS = { damaged: "Damaged", same: "Extra copies", moments: "Same moment", junk: "Not really photos", aside: "Set aside" };
+
+async function cleanUpScreen() {
+  const view = await call("clean_up"), counts = view.counts;
+  if (!tab || !counts[tab]) tab = Object.keys(TABS).find(key => counts[key]) || "same";
+  const top = [h("h1", {}, "Clean up"),
+    p("These are only suggestions. Whatever you set aside is still copied, into a folder called “Set Aside”, so you can always change your mind."),
+    h("div", { className: "tabs", role: "group", "aria-label": "Kinds of suggestions" }, Object.entries(TABS).map(([key, label]) =>
+      h("button", { type: "button", "aria-pressed": String(key === tab), onclick: () => { tab = key; go().catch(e => toast(e.message)); } }, label, h("span", { className: "count" }, number(counts[key])))))];
+  if (!counts[tab]) return [...top, h("div", { className: "card good" }, h("h3", {}, "Nothing here"), p("The app has no suggestions of this kind."))];
+  const part = { damaged: damagedCards, same: v => groupCards(v.same, true, counts.same), moments: v => groupCards(v.moments, false, counts.moments), junk: junkCards, aside: asideCard }[tab](view);
+  return [...top, part];
+}
+
+const act = (label, name, args, cls) => button(label, async () => { await call(name, args); await go(); }, cls);
+const measure = x => [x.width && `${x.width} × ${x.height}`, x.size < 1e6 ? `${Math.max(1, Math.round(x.size / 1e3))} KB` : `${(x.size / 1e6).toFixed(1)} MB`].filter(Boolean).join(", ");
+
+function damagedCards(view) {
+  return [p("Look for these on old backups, memory cards or phones before you throw any away."), view.damaged.map(x => h("section", { className: "card" }, h("div", { className: "row" }, h("div", { className: "mini" }, picture(x.id)),
+    h("div", { className: "grow" }, h("h3", { className: "path" }, x.name), p(x.why), p(x.folder, "small quiet path"),
+      x.good ? p(`There's a good copy: ${x.good}`, "path") : p("No good copy was found in your folders."))),
+    h("div", { className: "row" }, act(x.good ? "Set the damaged one aside" : "Set it aside", "set_aside", { ids: [x.id] }, x.good ? "main" : ""), act("Leave it as it is", "leave_alone", { ids: [x.id], about: "damaged" })))),
+    view.counts.damaged > view.damaged.length && p("More will appear as you work through these.", "quiet")];
+}
+
+function groupCards(groups, same, total) {
+  return [p(same ? "The same picture more than once: smaller, saved again, or turned. The best one is ticked." : "Several shots of the same scene, seconds apart. They're all ticked, so untick the ones you don't need."),
+    same && total > 1 && h("div", { className: "row" }, button(`Keep the best of all ${number(total)}`, async () => {
+      if (await confirm("Keep only the best of each?", `The app will keep the ticked one from each of the ${number(total)} groups, and set the other copies aside. You can bring any of them back.`, "Keep the best")) { await call("keep_best_copies"); await go(); }
+    })),
+    groups.map(group => {
+      const keep = new Set((same ? group.slice(0, 1) : group).map(x => x.id));
+      const save = button("", async () => { await call("keep_some", { keep: [...keep], aside: group.filter(x => !keep.has(x.id)).map(x => x.id), same }); await go(); }, "main");
+      const say = () => { save.textContent = keep.size === group.length ? "Keep them all" : `Keep ${number(keep.size)}, set ${number(group.length - keep.size)} aside`; save.disabled = !keep.size; };
+      say();
+      return h("section", { className: "card" }, h("h3", {}, group[0].guess || "No date"), h("div", { className: "compare" }, group.map((x, i) => h("div", { className: "choice" },
+        h("button", { type: "button", className: "photo", title: "See it bigger", onclick: () => bigger(x) }, picture(x.id)),
+        h("label", {}, h("input", { type: "checkbox", checked: keep.has(x.id), onchange: e => { e.target.checked ? keep.add(x.id) : keep.delete(x.id); say(); } }), h("span", { className: "path" }, x.name)),
+        h("div", { className: "small quiet path" }, measure(x), h("br"), lastPart(x.folder), i === 0 && [h("br"), h("b", {}, same ? "Best copy" : "Sharpest")])))),
+        h("div", { className: "row" }, save, keep.size < group.length && button("Keep them all", async () => { await call("keep_some", { keep: group.map(x => x.id), aside: [] }); await go(); })));
+    }), total > groups.length && p("More will appear as you work through these.", "quiet")];
+}
+
+const bigger = x => ask(close => [h("h1", { className: "path" }, x.name), h("img", { className: "big", alt: x.name, src: pictureAddress(x.id) + "&big=1" }), p(x.folder || "", "small quiet path"), button("Close", () => close(), "main")]);
+
+function pickCard(title, photos, first, second) {
+  const picked = new Set();
+  const who = h("p", { className: "small quiet", role: "status" });
+  const say = () => who.textContent = picked.size ? `Applies to the ${number(picked.size)} you picked.` : `Applies to ${photos.length === 1 ? "this one" : `all ${number(photos.length)}`}. Press photos to pick just some.`;
+  say();
+  const grid = photoGrid(photos, (x, el) => { picked.has(x.id) ? picked.delete(x.id) : picked.add(x.id); el.setAttribute("aria-pressed", String(picked.has(x.id))); say(); });
+  const does = ([label, name, args]) => label && button(label, async () => { await call(name, { ids: picked.size ? [...picked] : photos.map(x => x.id), ...args }); await go(); });
+  return h("section", { className: "card" }, h("h3", {}, title), grid, who, h("div", { className: "row" }, does(first), second && does(second)));
+}
+
+const junkCards = view => view.junk.map(j => pickCard(`${j.reason} (${number(j.photos.length)})`, j.photos, ["Set aside", "set_aside"], ["These are real photos", "leave_alone", { about: "junk" }]));
+const asideCard = view => [p(state.copied ? "If these are already in your library, the Overview will offer to move them." : "These will be copied into the “Set Aside” folder."),
+  pickCard(`Set aside (${number(view.aside.length)})`, view.aside, ["Bring back", "bring_back"])];
 
 // Something to confirm. The photos only appear when asked for, to keep the list short.
 function oddity(item) {
@@ -324,8 +496,9 @@ function dateCard(group) {
     photos, more, who, h("div", { className: "row" }, h("div", { className: "grow" }, input), save, guess && button(group.why ? "That's right" : `Use the app's guess: ${guess}`, () => answer(null))), meaning);
 }
 
+const pictureAddress = id => `/picture?id=${id}&t=${encodeURIComponent(token)}`;
 function picture(id) {
-  const img = h("img", { loading: "lazy", alt: "", src: `/picture?id=${id}&t=${encodeURIComponent(token)}` });
+  const img = h("img", { loading: "lazy", alt: "", src: pictureAddress(id) });
   img.addEventListener("error", () => img.replaceWith(h("div", { className: "none" }, "No picture")));
   return img;
 }
@@ -415,6 +588,11 @@ function checkScreen() {
   return [h("h1", {}, "Check your library"),
     p("This reads every photo in the library and compares it with your folders as they are right now. Do this before deleting any originals. It can take a while."),
     h("div", { className: "row" }, button("Check everything", () => run("check"), "main")),
+    h("h2", {}, "Check a backup"), p("Pick the folder on another drive where you keep a copy of the library. The app makes sure every photo is really there and can be read."),
+    h("div", { className: "row" }, button("Choose the backup folder", async () => {
+      const path = await chooseFolder("Choose your backup", "Open the folder that holds your copy of the library.", state.lastBackup);
+      if (path) await run("backup", { path });
+    })),
     h("h2", {}, "Full report"), p("A spreadsheet of every file: where it went, where its date came from, and why anything was left out."),
     button("Save the report", async () => { toast(`Saved as ${(await call("save_report")).path}`); }),
     state.canUndo && [h("h2", {}, "Undo the last copy"), p("Removes the copies made last time. A copy is kept if its original has gone, or if you've edited it."),
@@ -423,7 +601,8 @@ function checkScreen() {
 
 function settingsScreen() {
   const change = async (key, value) => {
-    try { await call("change_settings", { settings: { [key]: value } }); state = await call("state"); drawNav(); }
+    try { await call("change_settings", { settings: { [key]: value } }); state = await call("state"); drawNav();
+      if (value && (key.startsWith("find_") || key === "use_ai")) toast("This starts the next time you look for new photos."); }
     catch (e) { toast(e.message); go(); }
   };
   return [h("h1", {}, "Settings"),
@@ -438,6 +617,12 @@ function settingsScreen() {
       const path = await chooseFolder("Choose a messy folder", "Open the folder that has the photos, then press “Use this folder”.");
       if (path) { await call("add_source", { path }); await run("scan"); }
     }),
+    h("h2", {}, "Incoming folder"), p("Drop new photos in one folder, and the app looks there each time it opens. You choose when they're copied."),
+    state.settings.incoming ? h("ul", { className: "list" }, h("li", {}, h("span", { className: "grow path" }, state.settings.incoming), button("Stop using it", async () => { await call("set_incoming"); await go(); })))
+      : button("Choose an incoming folder", async () => {
+        const path = await chooseFolder("Choose an incoming folder", "Pick a folder, or make a new one, outside the tidy library.");
+        if (path) { await call("set_incoming", { path }); await run("scan"); }
+      }),
     h("h2", {}, "Sort photos into"), layoutPicker(state.settings.layout, change),
     h("h2", {}, "Extras"), optionList(state.settings, change), p("Changes apply to photos copied from now on.", "quiet small"),
     h("h2", {}, "Tidy library"), p(state.library, "path"),
@@ -447,9 +632,13 @@ function settingsScreen() {
 
 // --- Long jobs ---
 
-const JOBS = { scan: "Looking through your photos", copy: "Copying your photos", check: "Checking your library", undo: "Undoing the last copy" };
+const JOBS = { scan: "Looking through your photos", copy: "Copying your photos", check: "Checking your library", undo: "Undoing the last copy",
+  move: "Moving photos in your library", unpack: "Unpacking your photos", backup: "Checking your backup" };
+const COPYING = ["copy", "move", "unpack"];
+let lastOptions = {};
 
 async function run(name, options = {}) {
+  lastOptions = options;
   await call("start", { name, ...options });
   await watch();
 }
@@ -475,7 +664,7 @@ async function watch() {
         return;
       }
       if (!drawn) {
-        main.replaceChildren(h("h1", {}, JOBS[job.name]), p(job.name === "copy" ? "You can keep using your computer. Leave this window open." : "You can keep using your computer."),
+        main.replaceChildren(h("h1", {}, JOBS[job.name]), p(COPYING.includes(job.name) ? "You can keep using your computer. Leave this window open." : "You can keep using your computer."),
           bar, text, button("Stop", async b => { await call("stop"); b.textContent = "Stopping…"; }));
         drawn = true;
       }
@@ -496,8 +685,17 @@ function problems(title, entries, note) {
 function result(job) {
   const r = job.result, back = button("Back to the overview", () => go("home"));
   if (job.error) return [h("h1", {}, job.error.startsWith("Stopped.") ? "Stopped" : "That didn't work"), h("div", { className: "card ask" }, p(job.error)),
-    h("div", { className: "row" }, state.library && state.sources.length > 0 && button("Try again", () => run(job.name), "main"), back)];
-  if (job.name === "scan") { setTimeout(() => go("home").catch(e => toast(e.message))); return [p("Done.")]; }
+    h("div", { className: "row" }, state.library && state.sources.length > 0 && button("Try again", () => run(job.name, lastOptions), "main"), back)];
+  if (job.name === "scan" || job.name === "unpack") {
+    if (r.problem) return [h("h1", {}, "Finished, apart from one thing"), h("div", { className: "card ask" }, p(r.problem)), back];
+    setTimeout(() => go("home").catch(e => toast(e.message)));
+    return [p("Done.")];
+  }
+  if (job.name === "move") return [h("h1", {}, `${plural(r.moved, "photo")} moved`), problems("Left where they were", r.kept), problems("Not copied", r.failed, "Your originals are fine. Look for new photos, then copy again."), back];
+  if (job.name === "backup") return [h("h1", {}, r.all_safe ? "Your backup has everything" : "Your backup is missing some files"),
+    h("div", { className: "card " + (r.all_safe ? "good" : "ask") }, p(`${number(r.safe)} of ${plural(r.checked, "file")} in the library are also in the backup. Each one was read and compared.`)),
+    r.same_drive && h("div", { className: "card ask" }, p("This folder is on the same drive as your library. If that drive fails, you'd lose both, so keep a copy on another drive as well.")),
+    r.missing_count > 0 && [problems(`Missing or different: ${number(r.missing_count)}`, r.missing, "Copy these from your library folder to the backup, then check again.")], problems("Couldn't be read", r.unreadable), back];
   if (job.name === "copy") return [h("h1", {}, `${plural(r.copied, "file")} copied`), h("div", { className: "card good" }, p("Every copy was compared with its original as it was made.")),
     r.dates_saved > 0 && p(`A corrected date was saved inside ${plural(r.dates_saved, "photo")}.`),
     r.dates_not_saved > 0 && p(`${plural(r.dates_not_saved, "file is", "files are")} a type that can't hold a corrected date.`),

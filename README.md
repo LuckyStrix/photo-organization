@@ -17,8 +17,7 @@ This is an early version. It's well tested, but new, so keep your original folde
 
 | | |
 |---|---|
-| Working | One-click download, the app with guided setup, scanning, finding dates, identical duplicates, folder layout, renaming, verified copying, checking, undo |
-| Next | Similar photos, junk and damaged photos, HEIC to JPG, incoming folder, backup check |
+| Working | One-click download, the app with guided setup, scanning, finding dates, identical duplicates, folder layout, renaming, verified copying, checking, undo, similar and damaged photos, screenshots and other clutter, HEIC to JPG, Google and iCloud exports, incoming folder, backup check, fixing a camera's clock |
 | Planned | [Event, place and face grouping, and video conversion](docs/PLANS.md) |
 
 ## Install
@@ -30,6 +29,17 @@ Get the file for your computer from the [latest release](https://github.com/Luck
 **Linux (Ubuntu 22.04, Debian 12 or newer):** unpack `photo-organizer-…-linux.tar.gz`, then open `photo-organizer` inside the folder. It opens in your web browser, but runs only on your computer.
 
 To remove it, uninstall it as usual on Windows, or delete the folder on Linux. Your photos and library stay.
+
+## Clean up
+
+After looking through your photos, the app can suggest some to set aside:
+
+- **Damaged:** photos and videos that are cut short or don't open, and where a good copy is.
+- **Extra copies:** the same picture saved smaller, saved again, or turned upright.
+- **Same moment:** several shots of one scene, seconds apart.
+- **Not really photos:** screenshots, tiny pictures from websites and blank shots. An optional AI model also spots receipts, documents and memes. It's a single 99 MB download, and it runs on your computer.
+
+Nothing is ever deleted. What you set aside is copied into a `Set Aside` folder in the library, and you can bring it back. Each kind of check can be switched off in Settings.
 
 ## Run it from the code
 
@@ -44,7 +54,7 @@ Then, from this folder (use `python` instead of `python3` on Windows):
 python3 -m photo_organizer
 ```
 
-The app opens in its own window if `pip install pywebview` is set up, and otherwise in your web browser. Either way it runs only on your computer. `pip install pillow` lets it show small pictures of your photos.
+The app opens in its own window if `pip install pywebview` is set up, and otherwise in your web browser. Either way it runs only on your computer. `pip install pillow pi-heif` lets it show pictures and find damaged and similar ones, and `pip install onnxruntime numpy` allows the optional AI.
 
 ## Command line
 
@@ -58,6 +68,9 @@ python3 -m photo_organizer ~/Tidy preview              # see the result before a
 python3 -m photo_organizer ~/Tidy copy
 python3 -m photo_organizer ~/Tidy report               # explain what happened to every file
 python3 -m photo_organizer ~/Tidy check                # confirm everything arrived
+python3 -m photo_organizer ~/Tidy move                 # re-file copies after changing a date or album
+python3 -m photo_organizer ~/Tidy unpack takeout-*.zip # open an export from Google or iCloud, then scan again
+python3 -m photo_organizer ~/Tidy backup /media/drive  # check that a backup has everything
 python3 -m photo_organizer ~/Tidy undo                 # remove the last batch of copies
 ```
 

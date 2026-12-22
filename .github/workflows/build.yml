@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: [packaging/**, .github/workflows/build.yml]
+    paths: [packaging/**, photo_organizer/__init__.py, .github/workflows/build.yml]
     tags: ["v*"]
 permissions:
   contents: read
@@ -16,10 +16,10 @@ jobs:
         include:
           - os: ubuntu-22.04  # an older system, so the result also runs on older ones
             program: dist/photo-organizer/photo-organizer
-            packages: pillow
+            packages: pillow pi-heif onnxruntime numpy
           - os: windows-latest
             program: dist/Photo Organizer/Photo Organizer.exe
-            packages: pillow pywebview
+            packages: pillow pi-heif onnxruntime numpy pywebview
     runs-on: ${{ matrix.os }}
     timeout-minutes: 15
     steps:

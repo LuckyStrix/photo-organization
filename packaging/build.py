@@ -58,6 +58,7 @@ def main():
     subprocess.run([sys.executable, "-m", "PyInstaller", "--noconfirm", "--windowed", "--name", name, "--paths", ROOT,
                     "--specpath", work, "--workpath", work, "--distpath", dist,
                     "--add-data", f"{ROOT / 'photo_organizer' / 'web'}{os.pathsep}photo_organizer/web",
+                    "--add-data", f"{ROOT / 'photo_organizer' / 'ai_labels.json'}{os.pathsep}photo_organizer",
                     *(["--icon", ROOT / "packaging" / "icon.ico"] if WINDOWS else []),
                     ROOT / "packaging" / "start.py"], check=True)
     add_exiftool(app / "_internal" / "photo_organizer" / "vendor", work)

@@ -14,9 +14,10 @@ from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 
-from . import dates, files
+from . import dates, files, looks
 from .exiftool import ExifTool
 from .library import UserError
+from .plan import Plan, make_plan
 from .scan import list_files, takeout_by_file
 
 DATE_WRITABLE = files.JPEG | files.HEIC | {".tif", ".tiff", ".png", ".webp", ".mp4", ".mov", ".m4v"}
@@ -84,10 +85,11 @@ def _copy_one(library, run_id, item, takeout, exiftool, working_folder):
     """Returns what became of a corrected date: saved, unsupported, failed, or None if there wasn't one."""
     db, dest = library.db, library.path_of(item.dest)
     working = working_folder / f"{uuid.uuid4().hex}{dest.suffix}"
-    files.copy_verified(item.file["path"], working, item.file["hash"])
+    make = _make_jpeg if item.converted else files.copy_verified
+    make(item.file["path"], working, item.file["hash"])
 
     tags = _new_tags(item, takeout) if library.settings.save_dates_in_photos else {}
-    saved, final_hash = None, item.file["hash"]
+    saved, final_hash = None, files.hash_file(working) if item.converted else item.file["hash"]
     if tags:
         saved = "unsupported"
         if dest.suffix in DATE_WRITABLE and not _is_damaged(item.file):
@@ -96,7 +98,8 @@ def _copy_one(library, run_id, item, takeout, exiftool, working_folder):
             files.sync(working)
             final_hash = files.hash_file(working)
         elif files.hash_file(working) != final_hash:  # never keep a half-written file
-            files.copy_verified(item.file["path"], working, final_hash)
+            make(item.file["path"], working, item.file["hash"])
+            final_hash = files.hash_file(working)
     _set_modified(working, _date_taken(item) if tags else item.file["mtime"])
 
     Path(files.os_path(dest.parent)).mkdir(parents=True, exist_ok=True)
@@ -105,9 +108,10 @@ def _copy_one(library, run_id, item, takeout, exiftool, working_folder):
     # Note the intention first, so Library.recover() can tell what happened if we're interrupted.
     with db:
         copy_id = db.execute(
-            "INSERT INTO copies (run_id, source_path, dest, lead_hash, original_hash, final_hash, state) "
-            "VALUES (?, ?, ?, ?, ?, ?, 'copying')",
-            (run_id, item.file["path"], item.dest, item.lead_hash, item.file["hash"], final_hash)).lastrowid
+            "INSERT INTO copies (run_id, source_path, dest, lead_hash, original_hash, final_hash, state, date, converted) "
+            "VALUES (?, ?, ?, ?, ?, ?, 'copying', ?, ?)",
+            (run_id, item.file["path"], item.dest, item.lead_hash, item.file["hash"], final_hash, item.lead["date"],
+             item.converted)).lastrowid
         if item.event_id:
             db.execute("UPDATE albums SET folder = ? WHERE id = ? AND folder IS NULL",
                        (item.dest.rpartition("/")[0], item.event_id))
@@ -121,6 +125,18 @@ def _copy_one(library, run_id, item, takeout, exiftool, working_folder):
     with db:
         db.execute("UPDATE copies SET state = 'done' WHERE id = ?", (copy_id,))
     return saved
+
+
+def _make_jpeg(source, dest, expected_hash):
+    if files.hash_file(source) != expected_hash:
+        raise files.ChangedError("This file changed after it was scanned. Scan again to pick up the new version.")
+    try:
+        looks.save_as_jpeg(source, dest)
+    except Exception as e:  # the original was already copied, so nothing is lost
+        if isinstance(e, OSError) and e.errno:
+            raise
+        raise OSError("A JPG couldn't be made of this photo. The original is copied as usual.") from e
+    files.sync(dest)
 
 
 def _is_damaged(row):
@@ -219,7 +235,8 @@ def check(library, plan, thorough=True, progress=lambda done, total, message: No
         if not os.path.isfile(files.os_path(path)):
             report.missing.append(row["dest"])
             continue
-        in_library.add(row["original_hash"])
+        if not row["converted"]:  # a JPG made from a photo doesn't stand in for it
+            in_library.add(row["original_hash"])
         if thorough:
             try:
                 if files.hash_file(path) != row["final_hash"]:
@@ -284,33 +301,55 @@ def undo_last(library, progress=lambda done, total, message: None):
         if not os.path.isdir(files.os_path(source)):
             raise UserError(f"Can't find {source}. Undo needs to see the originals first, so it never removes an only "
                             "copy. If they're on a drive, plug it in.")
-    folders = set()
     for i, row in enumerate(copies):
         progress(i, len(copies), "Undoing")
-        path = library.path_of(row["dest"])
         try:
-            if os.path.exists(files.os_path(path)):
-                if files.hash_file(path) != row["final_hash"]:
-                    report.kept.append((row["dest"], "You've changed this file since it was copied."))
-                    continue
-                if not _original_is_safe(library, row):
-                    report.kept.append((row["dest"], "The original is gone or has changed, so this may be the only copy."))
-                    continue
-                with db:
-                    db.execute("UPDATE copies SET state = 'undoing' WHERE id = ?", (row["id"],))
-                os.unlink(files.os_path(path))
-                report.removed += 1
+            if why := _why_keep(library, row):
+                report.kept.append((row["dest"], why))
+            else:
+                report.removed += _remove_copy(library, row)
         except OSError as e:
-            with db:
-                db.execute("UPDATE copies SET state = 'done' WHERE id = ?", (row["id"],))
             report.kept.append((row["dest"], e.strerror or str(e)))
-            continue
-        folders.add(path.parent)
-        with db:
-            db.execute("UPDATE copies SET state = 'undone' WHERE id = ?", (row["id"],))
     with db:
         db.execute("UPDATE runs SET undone = 1 WHERE id = ?", (run["id"],))
     library.release_events()
+    _remove_empty_folders(library, copies)
+    progress(len(copies), len(copies), "Undoing")
+    return report
+
+
+def _why_keep(library, row):
+    """Why a file in the library shouldn't be removed, or None if it can be."""
+    path = library.path_of(row["dest"])
+    if not os.path.exists(files.os_path(path)):
+        return None
+    if files.hash_file(path) != row["final_hash"]:
+        return "You've changed this file since it was copied."
+    if not _original_is_safe(library, row):
+        return "The original is gone or has changed, so this may be the only copy."
+    return None
+
+
+def _remove_copy(library, row):
+    """Remove one copy that _why_keep has cleared. Returns whether there was a file to remove."""
+    path = library.path_of(row["dest"])
+    existed = os.path.exists(files.os_path(path))
+    try:
+        if existed:
+            with library.db as db:
+                db.execute("UPDATE copies SET state = 'undoing' WHERE id = ?", (row["id"],))
+            os.unlink(files.os_path(path))
+    except OSError:
+        with library.db as db:
+            db.execute("UPDATE copies SET state = 'done' WHERE id = ?", (row["id"],))
+        raise
+    with library.db as db:
+        db.execute("UPDATE copies SET state = 'undone' WHERE id = ?", (row["id"],))
+    return existed
+
+
+def _remove_empty_folders(library, copies):
+    folders = {library.path_of(row["dest"]).parent for row in copies}
     for folder in sorted(folders, key=lambda f: len(f.parts), reverse=True):
         while folder != library.folder:
             try:
@@ -318,8 +357,6 @@ def undo_last(library, progress=lambda done, total, message: None):
             except OSError:
                 break
             folder = folder.parent
-    progress(len(copies), len(copies), "Undoing")
-    return report
 
 
 def _original_is_safe(library, row):
@@ -332,3 +369,51 @@ def _original_is_safe(library, row):
             and files.hash_file(source) == row["original_hash"]
     except OSError:
         return False
+
+
+# --- Moving ----------------------------------------------------------------
+
+@dataclass
+class MoveReport:
+    moved: int = 0
+    kept: list = field(default_factory=list)    # (library file, why it stayed where it was)
+    failed: list = field(default_factory=list)  # (path, why)
+
+
+def move_misplaced(library, plan, progress=lambda done, total, message: None):
+    """Put photos in the library where they belong now, after a date, album or setting changed.
+
+    Done by removing each copy and copying again from the original, as the date saved inside may
+    need to change too. A photo stays where it is unless its original is still there and unharmed.
+    """
+    db, report = library.db, MoveReport()
+    needed = sum(row["size"] for row in plan.misplaced) + SPARE_BYTES
+    if shutil.disk_usage(library.folder).free < needed:
+        raise UserError("There isn't enough free space on the library's drive to move photos safely.")
+    leads, removed = set(), []
+    try:
+        for i, lead in enumerate(plan.misplaced):
+            progress(i, len(plan.misplaced), "Checking the originals")
+            hashes = {lead["hash"], *(row["hash"] for row in plan.already_done if row["kind"] != "sidecar" and row["lead"] == lead["hash"])}
+            unit = [row for h in hashes for row in db.execute("SELECT * FROM copies WHERE state = 'done' AND lead_hash IS NULL AND original_hash = ?", (h,))]
+            unit += db.execute("SELECT * FROM copies WHERE state = 'done' AND lead_hash = ?", (lead["hash"],)).fetchall()
+            try:
+                if why := next(filter(None, (_why_keep(library, row) for row in unit)), None):
+                    report.kept.append((unit[0]["dest"], why))
+                    continue
+                for row in unit:
+                    _remove_copy(library, row)
+                    removed.append(row)
+            except OSError as e:
+                report.kept.append((unit[0]["dest"], e.strerror or str(e)))
+                continue
+            leads.add(lead["hash"])
+    finally:  # even if stopped, what was removed goes straight back
+        library.release_events()
+        if leads:
+            again = Plan(items=[item for item in make_plan(library).items if item.lead["hash"] in leads])
+            copied = copy_plan(library, again, lambda done, total, message: None)
+            report.moved, report.failed = len(leads), copied.failed
+            _remove_empty_folders(library, removed)
+    progress(len(plan.misplaced), len(plan.misplaced), "Moving")
+    return report

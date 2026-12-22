@@ -9,14 +9,17 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
 dynamic = ["version"]
-dependencies = ["pillow>=11", "pywebview>=5"]
+dependencies = ["pillow>=11", "pi-heif>=1", "pywebview>=5"]
+
+[project.optional-dependencies]
+ai = ["onnxruntime>=1.20", "numpy>=2"]
 
 [project.gui-scripts]
 photo-organizer = "photo_organizer.__main__:main"
 
 [tool.setuptools]
 packages = ["photo_organizer"]
-package-data = { photo_organizer = ["web/*"] }
+package-data = { photo_organizer = ["web/*", "ai_labels.json"] }
 
 [tool.setuptools.dynamic]
 version = { attr = "photo_organizer.__version__" }

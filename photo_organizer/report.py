@@ -28,7 +28,8 @@ def rows(library, plan):
             DATE_SOURCES.get(row["date_source"], ""), reason or row["date_problem"] or ""])))
 
     for item in plan.items:
-        add("Ready to copy", item.file, item.dest)
+        if not item.converted:
+            add("Ready to copy", item.file, item.dest)
     for row in plan.already_done:
         add("In the library", row, row["dest"])
     for row in plan.waiting:
@@ -81,8 +82,9 @@ def worth_checking(library, plan):
 
     Each is {"title": what's odd, "why": what that means, "photos": rows it's about}.
     """
-    settled = [row for row in [item.file for item in plan.items] + plan.already_done
-               if row["kind"] != "sidecar" and row["date"] and not row["date_problem"] and row["date_source"] != "user"]
+    settled = [row for row in [item.file for item in plan.items if not item.converted] + plan.already_done
+               if row["kind"] != "sidecar" and row["date"] and not row["date_problem"] and row["date_source"] != "user"
+               and not row["aside"]]
     result = []
 
     def add(title, why, photos=()):
@@ -90,7 +92,7 @@ def worth_checking(library, plan):
 
     if plan.misplaced:
         add(f"{_files(plan.misplaced)} already in the library would go somewhere else now",
-            "A date, album or setting changed after copying. To move them, undo the last copy, then copy again.")
+            "A date, album or setting changed after copying. You can move them from the Overview.")
 
     events = defaultdict(list)
     for row in settled:

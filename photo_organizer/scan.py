@@ -9,7 +9,7 @@ from dataclasses import replace
 from datetime import timedelta
 from pathlib import Path
 
-from . import albums, dates, files
+from . import albums, dates, files, looks
 from .exiftool import ExifTool
 from .library import UserError, is_library
 
@@ -32,7 +32,7 @@ def scan(library, progress=lambda done, total, message: None):
     for i, source in enumerate(sources):
         progress(i, len(sources), "Looking for photos")
         listings[source] = found, _ = list_files(source)
-        if not found and library.db.execute("SELECT 1 FROM files WHERE present AND source = ?", (source,)).fetchone():
+        if not found and source != library.settings.incoming and library.db.execute("SELECT 1 FROM files WHERE present AND source = ?", (source,)).fetchone():
             raise UserError(f"{source} had photos before, but now looks empty. If it's on a drive, check that it's "
                             "plugged in. If you emptied it on purpose, remove it from the list of folders.")
     with ExifTool() as exiftool:
@@ -44,6 +44,9 @@ def scan(library, progress=lambda done, total, message: None):
     group_files(library)
     update_dates(library)
     library.scan_finished = True
+    settings = library.settings
+    if settings.find_damaged or settings.find_similar or settings.find_junk or settings.use_ai:
+        looks.look_at_all(library, progress)  # last, as it's slow and everything else works without it
 
 
 def list_files(source):
@@ -80,6 +83,8 @@ def list_files(source):
                     note(path, "system", "System file")
                 elif entry.name.lower().endswith(".icloud"):
                     note(path, "unreadable", "This photo is still in iCloud. Download it to this computer, then scan again.")
+                elif entry.name.lower().endswith(".zip"):
+                    note(path, "zip", "Photos inside a .zip file can't be seen until it's unpacked. The app can do that for you.")
                 elif not (kind := files.kind(path)):
                     note(path, "other", "Not a photo or video")
                 elif not files.name_is_usable(path):
@@ -308,10 +313,40 @@ def fix_clock(library, camera, first, last, shift):
     update_dates(library)
 
 
+def cameras(library):
+    """Cameras whose clock could be corrected, with the dates they gave: {name: [photo rows with "taken" added]}."""
+    result = defaultdict(list)
+    for row in library.db.execute("SELECT id, path, date, precision, date_source, date_problem, meta, min(path) FROM files WHERE present "
+                                  "AND kind IN ('image', 'raw', 'video') AND lead_id IS NULL AND hash IS NOT NULL GROUP BY hash"):
+        meta = json.loads(row["meta"])
+        taken, camera = dates.from_metadata(meta), dates.camera_name(meta)
+        if taken and camera and not dates.is_scan(meta, Path(row["path"]).name):
+            result[camera].append({**dict(row), "taken": taken.when})
+    return {camera: sorted(rows, key=lambda r: (r["taken"], r["path"])) for camera, rows in sorted(result.items())}
+
+
+def same_stretch(rows, id):
+    """The photos around one, up to the first gap of over a month. A clock often goes wrong part way through."""
+    at = next(i for i, row in enumerate(rows) if row["id"] == id)
+    first = last = at
+    while first and rows[first]["taken"] - rows[first - 1]["taken"] <= dates.FOLDER_SLACK:
+        first -= 1
+    while last < len(rows) - 1 and rows[last + 1]["taken"] - rows[last]["taken"] <= dates.FOLDER_SLACK:
+        last += 1
+    return rows[first:last + 1]
+
+
+def remove_clock_fix(library, id):
+    with library.db as db:
+        db.execute("DELETE FROM clock_fixes WHERE id = ?", (id,))
+    update_dates(library)
+
+
 def needs_help(library):
     """Photos whose date a person should look at. Identical copies are asked about once."""
     return library.db.execute("""
         SELECT id, min(path) path, date, precision, date_problem FROM files
         WHERE present AND date_problem IS NOT NULL AND lead_id IS NULL
         AND hash NOT IN (SELECT hash FROM files WHERE present AND hash IS NOT NULL AND kind != 'sidecar' AND date_problem IS NULL)
+        AND hash NOT IN (SELECT hash FROM decisions WHERE choice = 'aside')
         GROUP BY hash ORDER BY path""").fetchall()

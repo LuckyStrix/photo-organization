@@ -123,7 +123,11 @@ class Albums(LibraryTest):
         self.add("b.jpg")
         self.scan()
         self.library.db.executescript("""
-            DROP TABLE albums; DROP TABLE album_folders; DROP TABLE answers; PRAGMA user_version = 1;
+            DROP TABLE albums; DROP TABLE album_folders; DROP TABLE answers; DROP TABLE looks;
+            DROP TABLE decisions; DROP TABLE unpacked; DROP TABLE copies;
+            CREATE TABLE copies (id INTEGER PRIMARY KEY, run_id INTEGER NOT NULL, source_path TEXT NOT NULL, dest TEXT NOT NULL,
+                lead_hash TEXT, original_hash TEXT NOT NULL, final_hash TEXT NOT NULL, state TEXT NOT NULL);
+            PRAGMA user_version = 1;
             ALTER TABLE files ADD COLUMN user_date TEXT; ALTER TABLE files ADD COLUMN user_precision TEXT;
             UPDATE files SET user_date = '1985-01-01T12:00:00', user_precision = 'year' WHERE path LIKE '%b.jpg';
             CREATE TABLE events (path TEXT PRIMARY KEY, label TEXT NOT NULL, folder TEXT);""")

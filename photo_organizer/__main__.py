@@ -7,7 +7,7 @@ from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
-from . import albums, organize, plan, report, scan
+from . import ai, albums, backup, exports, organize, plan, report, scan
 from .library import Library, UserError, full_path
 from .settings import LAYOUTS
 
@@ -26,6 +26,9 @@ def cmd_scan(library, args):
     for folder in args.folders:
         library.add_source(folder)
     scan.scan(library, show_progress)
+    from .app import config_folder
+    if problem := ai.run(library, config_folder() / "models", show_progress):
+        print(problem)
     for row in library.db.execute("SELECT kind, count(*) n FROM files WHERE present GROUP BY kind"):
         print(f"{row['n']:6} {row['kind']}")
     for row in library.db.execute("SELECT reason, count(*) n FROM notices GROUP BY reason"):
@@ -193,10 +196,35 @@ def cmd_undo(library, args):
         print(f"Kept {path}: {why}")
 
 
+def cmd_move(library, args):
+    report = organize.move_misplaced(library, plan.make_plan(library), show_progress)
+    print(f"Moved {report.moved}.")
+    for path, why in report.kept + report.failed:
+        print(f"Not moved: {path}: {why}")
+    return 1 if report.failed else 0
+
+
+def cmd_unpack(library, args):
+    done = exports.unpack(library, args.zips, show_progress)
+    print(f"Unpacked {done['files']} files into {done['folder']}. Scan again to include them.")
+
+
+def cmd_backup(library, args):
+    report = backup.check(library, args.folder, show_progress)
+    print(f"{report.safe} of {report.checked} files in the library are also in the backup.")
+    for path in report.missing:
+        print(f"Missing or different: {path}")
+    for path, why in report.unreadable:
+        print(f"Couldn't be read: {path}: {why}")
+    if report.same_drive:
+        print("This folder is on the same drive as the library, so it won't help if that drive fails.")
+    return 0 if report.all_safe else 1
+
+
 def cmd_settings(library, args):
     for change in args.changes:
         name, _, value = change.partition("=")
-        if name not in vars(library.settings):
+        if name not in vars(library.settings) or name == "incoming":
             raise UserError(f"There's no setting called {name}.")
         if name == "layout":
             if value not in LAYOUTS:
@@ -252,6 +280,9 @@ def main(argv=None):
     command("check", cmd_check, "confirm everything arrived").add_argument("--quick", action="store_true")
     command("report", cmd_report, "explain what happened to every file, as a spreadsheet").add_argument(
         "file", nargs="?", help="where to save it (default: report.csv in the library)")
+    command("move", cmd_move, "move copies that belong elsewhere since a date, album or setting changed")
+    command("unpack", cmd_unpack, "unpack .zip files from Google Takeout or iCloud").add_argument("zips", nargs="+")
+    command("backup", cmd_backup, "check that a backup has everything").add_argument("folder")
     command("undo", cmd_undo, "remove the copies made by the last run")
     command("settings", cmd_settings, "show or change settings").add_argument("changes", nargs="*", metavar="NAME=VALUE")
 

@@ -9,9 +9,14 @@ readme = "README.md"
 license = "MIT"
 requires-python = ">=3.12"
 dynamic = ["version"]
+dependencies = ["pillow>=11", "pywebview>=5"]
+
+[project.gui-scripts]
+photo-organizer = "photo_organizer.__main__:main"
 
 [tool.setuptools]
 packages = ["photo_organizer"]
+package-data = { photo_organizer = ["web/*"] }
 
 [tool.setuptools.dynamic]
 version = { attr = "photo_organizer.__version__" }

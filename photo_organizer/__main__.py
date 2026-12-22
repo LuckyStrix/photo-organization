@@ -1,4 +1,4 @@
-"""Command line, mainly for development. The desktop app will use the same functions."""
+"""Opens the app. With arguments, runs one command instead, which is mainly for development."""
 
 import argparse
 import sqlite3
@@ -209,6 +209,9 @@ def cmd_settings(library, args):
 
 
 def main(argv=None):
+    if not (sys.argv[1:] if argv is None else argv):
+        from . import app
+        return app.main()
     parser = argparse.ArgumentParser(prog="photo_organizer", description=__doc__)
     parser.add_argument("library", help="folder for the tidy library")
     commands = parser.add_subparsers(required=True, metavar="command")

@@ -1,6 +1,6 @@
 # Developing
 
-Plain Python with no packages to install. Run the tests with `python3 -m unittest`; they need exiftool.
+Plain Python. The engine needs no packages; the app uses Pillow for small pictures and pywebview for its window, and does without either if it has to. Run the tests with `python3 -m unittest`; they need exiftool.
 
 `tests/test_stress.py` does random things to random messy folders and checks that nothing is ever lost. After changing how files are planned, copied or undone, run more of it: `STRESS_ROUNDS=300 python3 -m unittest tests.test_stress`.
 
@@ -24,7 +24,9 @@ scan.py ──> database ──> plan.py ──> organize.py
 | `exiftool.py` | Talks to exiftool |
 | `files.py` | File types, safe names, hashing, copying |
 | `settings.py` | What users can switch on and off |
-| `__main__.py` | Command line. The app will call the same functions |
+| `app.py` | The app: a small server for this computer only. Each method in `ACTIONS` is one request from the page |
+| `web/app.js` | The app's screens, one function each, in plain JavaScript |
+| `__main__.py` | Opens the app, or runs a command. Both use the same functions |
 
 ## Rules to keep
 
@@ -35,7 +37,8 @@ scan.py ──> database ──> plan.py ──> organize.py
 5. Raise `UserError` with plain wording for anything a user can act on.
 6. When clues about a date disagree, ask. A wrong date nobody notices is worse than a question.
 7. Never say photos are safe unless that was checked just now.
-8. Use `files.os_path()` when opening paths, so that deep folders work on Windows.
+8. In `app.js`, build the page with `h()`, never with HTML strings. File names can contain anything.
+9. Use `files.os_path()` when opening paths, so that deep folders work on Windows.
 
 ## Common changes
 

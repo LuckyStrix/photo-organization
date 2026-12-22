@@ -13,12 +13,12 @@ stuff/New Folder (2)/IMG_0398.JPG             (identical, so only one copy is ke
 
 ## Status
 
-This is an early version. The engine works from the command line. The desktop app, with guided setup and a one-click download, comes next.
+This is an early version. The app works, but you need to install a few things yourself. A one-click download comes next.
 
 | | |
 |---|---|
-| Working | Scanning, finding dates, identical duplicates, folder layout, renaming, verified copying, checking, undo |
-| Next | Desktop app, similar photos, junk and damaged photos, HEIC to JPG, incoming folder, backup check |
+| Working | The app with guided setup, scanning, finding dates, identical duplicates, folder layout, renaming, verified copying, checking, undo |
+| Next | One-click download, similar photos, junk and damaged photos, HEIC to JPG, incoming folder, backup check |
 | Planned | [Event, place and face grouping, and video conversion](docs/PLANS.md) |
 
 ## Try it
@@ -29,6 +29,16 @@ You need Python 3.12 or newer and [exiftool](https://exiftool.org/install.html).
 - **Windows:** `winget install Python.Python.3.13 OliverBetz.ExifTool`
 
 Then, from this folder (use `python` instead of `python3` on Windows):
+
+```sh
+python3 -m photo_organizer
+```
+
+The app opens in its own window if `pip install pywebview` is set up, and otherwise in your web browser. Either way it runs only on your computer. `pip install pillow` lets it show small pictures of your photos.
+
+## Command line
+
+Everything can also be done with commands:
 
 ```sh
 python3 -m photo_organizer ~/Tidy scan ~/MessyPhotos   # look; add more folders the same way

@@ -104,7 +104,7 @@ class Library:
         try:
             Path(os_path(self.data)).mkdir(parents=True, exist_ok=True)
             self._lock = _lock(self.data / "lock")
-            self.db = sqlite3.connect(self.data / "library.db")
+            self.db = sqlite3.connect(self.data / "library.db", check_same_thread=False)  # the app uses a lock
         except (OSError, sqlite3.Error) as e:
             raise UserError(f"Can't use {self.folder} as the library: {e}") from e
         self.db.row_factory = sqlite3.Row

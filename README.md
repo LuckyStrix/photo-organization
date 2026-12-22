@@ -13,7 +13,7 @@ stuff/New Folder (2)/IMG_0398.JPG             (identical, so only one copy is ke
 
 ## Status
 
-This is an early version. The app works, but you need to install a few things yourself. A one-click download comes next.
+This is an early version. The app works. One-click downloads are being tested; until they're out, follow the steps below.
 
 | | |
 |---|---|

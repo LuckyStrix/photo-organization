@@ -26,6 +26,7 @@ scan.py ──> database ──> plan.py ──> organize.py
 | `settings.py` | What users can switch on and off |
 | `app.py` | The app: a small server for this computer only. Each method in `ACTIONS` is one request from the page |
 | `web/app.js` | The app's screens, one function each, in plain JavaScript |
+| `packaging/` (top folder) | `build.py` makes the download, `try_build.py` tries it out. GitHub runs both |
 | `__main__.py` | Opens the app, or runs a command. Both use the same functions |
 
 ## Rules to keep

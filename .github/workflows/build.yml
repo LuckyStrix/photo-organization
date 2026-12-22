@@ -1,0 +1,54 @@
+name: Downloads
+# Builds the downloads when asked, or when the packaging changes. A version tag also drafts a release with them.
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: [packaging/**, .github/workflows/build.yml]
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-22.04  # an older system, so the result also runs on older ones
+            program: dist/photo-organizer/photo-organizer
+            packages: pillow
+          - os: windows-latest
+            program: dist/Photo Organizer/Photo Organizer.exe
+            packages: pillow pywebview
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: pip install pyinstaller ${{ matrix.packages }}
+      - if: runner.os == 'Windows'
+        run: choco install innosetup -y --no-progress
+      - run: python packaging/build.py
+      - run: python packaging/try_build.py "${{ matrix.program }}"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: download-${{ runner.os }}
+          path: |
+            dist/*.exe
+            dist/*.tar.gz
+          if-no-files-found: error
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v5
+        with:
+          merge-multiple: true
+      - run: gh release create "$GITHUB_REF_NAME" --draft --generate-notes --repo "$GITHUB_REPOSITORY" *.exe *.tar.gz
+        env:
+          GH_TOKEN: ${{ github.token }}

@@ -17,6 +17,7 @@ import sys
 import threading
 import time
 import traceback
+import urllib.request
 import webbrowser
 from collections import defaultdict
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -462,7 +463,23 @@ def make_server(app):
     return server, f"http://127.0.0.1:{server.server_port}/#{token}"
 
 
+def _answers(url):
+    address, _, token = url.partition("#")
+    try:
+        with urllib.request.urlopen(urllib.request.Request(f"{address}api/state", b"{}", {"X-Token": token}), timeout=5) as reply:
+            return "result" in json.load(reply)
+    except (OSError, ValueError):
+        return False
+
+
 def main():
+    if getattr(sys, "frozen", False) and sys.platform == "linux":
+        # The download carries its own system libraries. Other programs, like the browser, must not use them.
+        os.environ["LD_LIBRARY_PATH"] = os.environ.pop("LD_LIBRARY_PATH_ORIG", "")
+    running = config_folder() / "running"  # the address, while the app is open in a browser
+    if running.exists() and _answers(url := running.read_text("utf-8")):
+        webbrowser.open(url)  # it's still going from before, perhaps with its tab closed
+        return 0
     app = App()
     server, url = make_server(app)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -470,7 +487,12 @@ def main():
         import webview
         webview.create_window("Photo Organizer", url, width=1160, height=780, min_size=(480, 560))
         webview.start()
-    except Exception:  # no window toolkit on this computer, so use the browser
+    except Exception as e:  # no window toolkit on this computer, so use the browser
+        if not isinstance(e, ImportError):
+            explain(e)  # keeps the details in errors.log
+        running.parent.mkdir(parents=True, exist_ok=True)
+        running.touch(0o600)  # the address holds this session's key
+        running.write_text(url, "utf-8")
         webbrowser.open(url)
         print(f"Photo Organizer is open in your web browser. If it isn't, go to {url}\nPress Ctrl+C here to close it.")
         try:
@@ -478,6 +500,7 @@ def main():
                 time.sleep(2)
         except KeyboardInterrupt:
             pass
+        running.unlink(missing_ok=True)
     app.stop_requested = True
     if app.lock.acquire(timeout=20):  # let a running copy finish its current photo
         if app.library:

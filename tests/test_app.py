@@ -162,3 +162,15 @@ class AppTest(LibraryTest):
         self.call("clear_job")
         self.run_job("copy")
         self.assertTrue(self.run_job("check")["all_safe"])
+
+    def test_opening_it_again_returns_to_the_same_one(self):
+        url = f"http://127.0.0.1:{self.port}/#{self.token}"
+        self.assertFalse(app_module._answers(url + "wrong"))
+        self.assertFalse(app_module._answers("http://127.0.0.1:1/#x"))
+        self.assertFalse(app_module._answers(""))
+        (self.root / "config").mkdir(exist_ok=True)
+        (self.root / "config" / "running").write_text(url, "utf-8")
+        with mock.patch("webbrowser.open") as opened, mock.patch.object(app_module, "make_server") as second:
+            self.assertEqual(app_module.main(), 0)
+        opened.assert_called_once_with(url)
+        second.assert_not_called()

@@ -176,8 +176,13 @@ def cmd_report(library, args):
         for name, count in counts:
             print(f"{count:6} {name}")
     print("\nWorth checking")
-    for line in report.worth_checking(library, result) or ["Nothing stood out."]:
-        print(f"  - {line}")
+    odd = report.worth_checking(library, result)
+    for item in odd:
+        print(f"  - {item['title']}\n    {item['why']}")
+        for folder in sorted({str(Path(row["path"]).parent) for row in item["photos"]})[:3]:
+            print(f"    {folder}")
+    if not odd:
+        print("  Nothing stood out.")
     print(f"\nEvery file is listed in {path}")
 
 

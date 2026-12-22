@@ -263,10 +263,21 @@ async function datesScreen() {
     p("The app wasn't sure about these, so it's asking. One answer covers the whole folder, unless you pick out certain photos."), groups.map(dateCard)];
 }
 
+// Something to confirm. The photos only appear when asked for, to keep the list short.
+function oddity(item) {
+  if (!item.photos.length) return h("section", { className: "card" }, h("h3", {}, item.title), p(item.why));
+  const card = h("section", { className: "card" }, h("h3", {}, item.title), p(item.why),
+    h("div", { className: "row" }, button("That's right", async () => {
+      await call("answer_dates", { ids: item.photos.map(x => x.id) });
+      await go();
+    }), button("See them or change the date", () => card.replaceWith(dateCard({ folder: null, photos: item.photos, title: item.title, why: item.why })))));
+  return card;
+}
+
 function dateCard(group) {
   const all = group.photos, picked = new Set();
   const problems = [...new Set(all.map(x => x.problem))], guesses = [...new Set(all.map(x => x.guess).filter(Boolean))].sort();
-  const input = h("input", { type: "text", placeholder: "1985, June 1985, 14 June 1985 or 1980s", "aria-label": `Date for ${lastPart(group.folder)}` });
+  const input = h("input", { type: "text", placeholder: "1985, June 1985, 14 June 1985 or 1980s", "aria-label": `Date for ${group.title || lastPart(group.folder)}` });
   const meaning = h("p", { className: "small quiet", role: "status" }), who = h("p", { className: "small quiet" });
   const say = () => who.textContent = picked.size ? `Your answer will apply to the ${plural(picked.size, "photo")} you picked.` : `Your answer will apply to ${all.length === 1 ? "this photo" : `all ${number(all.length)}`}. Press a photo to answer for just that one.`;
   say();
@@ -307,10 +318,10 @@ function dateCard(group) {
   }
   showMore();
   const guess = guesses.length === 1 ? guesses[0] : guesses.length ? `${guesses[0]} to ${guesses.at(-1)}` : null;
-  return h("section", { className: "card" }, h("h2", {}, lastPart(group.folder), " ", h("span", { className: "quiet small" }, plural(all.length, "photo"))),
-    p(group.folder, "quiet small path"), p(problems[0]),
+  return h("section", { className: "card" }, h("h2", {}, group.title || lastPart(group.folder), " ", !group.title && h("span", { className: "quiet small" }, plural(all.length, "photo"))),
+    group.folder && p(group.folder, "quiet small path"), p(group.why || problems[0]),
     problems.length > 1 && p(`…and ${plural(problems.length - 1, "similar question")}. Hover over a photo to see its own.`, "small quiet"),
-    photos, more, who, h("div", { className: "row" }, h("div", { className: "grow" }, input), save, guess && button(`Use the app's guess: ${guess}`, () => answer(null))), meaning);
+    photos, more, who, h("div", { className: "row" }, h("div", { className: "grow" }, input), save, guess && button(group.why ? "That's right" : `Use the app's guess: ${guess}`, () => answer(null))), meaning);
 }
 
 function picture(id) {
@@ -339,6 +350,8 @@ async function albumsScreen() {
     state.settings.layout !== "albums" && h("div", { className: "card ask" }, p("Albums aren't being used, because Settings says to sort only by month or year.")),
     h("h2", {}, "Your albums"),
     h("ul", { className: "list" }, albums.map(a => h("li", {}, h("div", { className: "grow" }, h("b", {}, a.name),
+      h("div", { className: "small" }, a.places.length ? `Goes in ${a.places.slice(0, 3).join(", ").replaceAll("/", " / ")}${a.places.length > 3 ? "…" : ""}`
+        : "Waiting for its photos' dates to be settled"),
       h("div", { className: "small quiet" }, `${filing(a)}. ${a.folders.map(f => `${lastPart(f.path)}: ${plural(f.photos, "photo")}, ${span(f)}`).join("; ")}`)),
       button("Change", async () => {
         const made = await albumDialog(a, "Change this album");
@@ -382,10 +395,12 @@ async function previewScreen() {
     h("div", { className: "figures" }, figure(view.count, "files to copy"), h("div", {}, h("b", {}, gigabytes(view.bytes)), `needed, ${gigabytes(view.free)} free`),
       figure(view.duplicates, "extra copies skipped"), figure(view.waiting, "waiting for a date")),
     tight && h("div", { className: "card ask" }, h("h3", {}, "There isn't enough room"), p("Free up some space on that drive first, or start again with the library on a bigger one.")),
-    view.worthChecking.length > 0 && h("div", { className: "card ask" }, h("h3", {}, "Worth a look first"), h("ul", {}, view.worthChecking.slice(0, 8).map(w => h("li", { className: "path" }, w))),
-      view.worthChecking.length > 8 && p(`…and ${number(view.worthChecking.length - 8)} more in the full report, under Check.`)),
     h("div", { className: "row" }, h("button", { type: "button", className: "main", disabled: tight, onclick: () => run("copy").catch(e => toast(e.message)) }, `Copy ${plural(view.count, "file")}`), p("Your originals stay where they are.", "quiet small")),
+    view.worthChecking.length > 0 && [h("h2", {}, "Quick checks"),
+      p("These are probably fine, but you'd know better than the app. Confirm each one, change its date, or just skip them."), view.worthChecking.map(oddity)],
     h("h2", {}, "Folders"),
+    view.waiting > 0 && h("div", { className: "row" }, p(`${view.waiting === 1 ? "1 photo isn't" : `${number(view.waiting)} photos aren't`} listed here, because the app needs to ask about the date first.`, "quiet"),
+      button("Look at the dates", () => go("dates"))),
     h("ul", { className: "list" }, view.folders.map(f => h("li", {}, h("button", { type: "button", className: "whole path", onclick: () => folderDialog(f).catch(e => toast(e.message)) }, f.path.replaceAll("/", " / ")), h("span", { className: "quiet" }, number(f.count)))))];
 }
 

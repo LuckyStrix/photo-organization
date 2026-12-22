@@ -164,8 +164,11 @@ def _years(first, last):
     return guess and replace(guess, until=datetime(last, 12, 31, 23, 59, 59))
 
 
-def parse_folder(name):
-    """(date guess or None, the name with its date removed)."""
+def parse_folder(name, month_is_sure=False):
+    """(date guess or None, the name with its date removed).
+
+    month_is_sure: read "2003-04" as April 2003, when something else rules out "2003 to 2004".
+    """
     if _OPEN_ENDED.search(name):
         return None, _tidy(name)
     if m := _RANGE.search(name):
@@ -189,7 +192,7 @@ def parse_folder(name):
             guess = _make("folder", DAY if day else MONTH if month else YEAR, year, month or 1, day or 1)
             if not guess:
                 continue
-            if month and not day and int(month) == (int(year) + 1) % 100:
+            if month and not day and not month_is_sure and int(month) == (int(year) + 1) % 100:
                 guess = _years(year, int(year) + 1)  # "2003-04" is April 2003, or a school year, or a winter
             elif _MORE_DAYS.search(name[:m.start()] + "@" + name[m.end():]):
                 guess = _make("folder", YEAR, year)  # "June-August 2009", "14-20 June 2009"
@@ -302,6 +305,9 @@ def resolve(name, folders, meta, mtime, takeout=None, clock_fixes=(), flag_confl
     from_folders = [(guess, folder) for folder in folders if dates_photos(folder) and (guess := parse_folder(folder)[0])
                     and not (takeout and re.fullmatch(r"photos from \d{4}", folder, re.I))]  # Google's own sorting
     folder_guess, folder = from_folders[0] if from_folders else (None, None)
+    if folder_guess and folder_guess.until and any(g.precision == YEAR and not g.until and g.when.year == folder_guess.when.year
+                                                   for g, _ in from_folders[1:]):
+        folder_guess = parse_folder(folder, month_is_sure=True)[0]  # "2003/2003-04 Town" is April
     folder_problem = None
     if folder_guess and folder_guess.until:
         folder_problem = f"The folder “{folder}” could mean anything from {folder_guess.describe()}."
@@ -313,6 +319,18 @@ def resolve(name, folders, meta, mtime, takeout=None, clock_fixes=(), flag_confl
 
     def answer(guess, problem=None):
         return guess and replace(guess, until=None), problem
+
+    def disagreement(best, others):
+        """What to ask if one of the other clues, given with how much slack to allow, says something else."""
+        if not flag_conflicts:
+            return None
+        places = {"xmp": "its .xmp file", "takeout": "Google Photos", "filename": "the file name", "title": "the file name",
+                  "folder": f"the folder “{folder}”"}
+        for other, slack in others:
+            if other and other is not best and far_apart(best, other, slack):
+                first = places.get(best.source, "the photo")
+                return f"{first[0].upper()}{first[1:]} says {best.describe()}, but {places[other.source]} says {other.describe()}."
+        return None
 
     if "Unread" in meta:
         best = next((g for g in (google, named, folder_guess, modified) if g), None)
@@ -327,10 +345,12 @@ def resolve(name, folders, meta, mtime, takeout=None, clock_fixes=(), flag_confl
             made, why = inside, "The only date inside is {}, when the file was made. That may not be when it was taken."
     if made:
         # Another clue only helps if it disagrees. One that matches probably just repeats the same date.
-        for guess, slack in ((xmp_date, _DAYS), (google, _DAYS), (named, _DAYS), (titled, FOLDER_SLACK), (folder_guess, FOLDER_SLACK)):
-            if guess and far_apart(guess, made, slack):
-                return answer(guess, folder_problem if guess is folder_guess else None)
-        return answer(made, why.format(made.describe()))
+        useful = [(guess, slack) for guess, slack in ((xmp_date, _DAYS), (google, _DAYS), (named, _DAYS), (titled, FOLDER_SLACK),
+                                                      (folder_guess, FOLDER_SLACK)) if guess and far_apart(guess, made, slack)]
+        if not useful:
+            return answer(made, why.format(made.describe()))
+        guess = useful[0][0]
+        return answer(guess, disagreement(guess, useful[1:]) or (folder_problem if guess is folder_guess else None))
 
     best = next((g for g in (inside, xmp_date, google, named, folder_guess, titled, uploaded, modified) if g), None)
     if not best:
@@ -349,14 +369,11 @@ def resolve(name, folders, meta, mtime, takeout=None, clock_fixes=(), flag_confl
         if any(timedelta(0) <= inside.when - reset < timedelta(days=30) for reset in resets):
             return answer(better, f"This says {inside.describe()}, just after this camera's clock was reset, so it may be wrong.")
 
-    if flag_conflicts and not fixed:
-        places = {"xmp": "its .xmp file", "takeout": "Google Photos", "filename": "the file name", "title": "the file name",
-                  "folder": f"the folder “{folder}”"}
-        for other, slack in ((xmp_date, _DAYS), (google, _DAYS), (named, _DAYS), (titled, FOLDER_SLACK), (folder_guess, FOLDER_SLACK)):
-            if other and other is not best and far_apart(best, other, slack):
-                first = places.get(best.source, "the photo")
-                return answer(best, f"{first[0].upper()}{first[1:]} says {best.describe()}, but {places[other.source]} "
-                                    f"says {other.describe()}.")
+    if not fixed:
+        problem = disagreement(best, ((xmp_date, _DAYS), (google, _DAYS), (named, _DAYS), (titled, FOLDER_SLACK),
+                                      (folder_guess, FOLDER_SLACK)))
+        if problem:
+            return answer(best, problem)
     return answer(best, folder_problem if best is folder_guess else None)
 
 

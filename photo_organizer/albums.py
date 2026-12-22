@@ -39,21 +39,26 @@ def candidates(library):
         if label := dates.folder_label(name):
             known = sorted(r["date"] for r in rows if r["date"] and not r["date_problem"])
             named = dates.parse_folder(name)[0]
-            if named and named.precision == dates.YEAR and known and \
+            if named and named.precision == dates.YEAR and not named.until and known and \
                     not any(date[:4] == str(named.when.year) for date in known):
                 label = name  # the year isn't when these were taken, so it's part of the name
             result.append({"path": folder, "label": label, "photos": len(rows), "album_id": chosen.get(folder),
-                           "answered": folder in chosen, "looks_like_event": dates.dates_photos(name) and _fits(named, known),
+                           "answered": folder in chosen, "looks_like_event": _looks_like_event(name, named, known),
                            "first": known[0][:10] if known else None, "last": known[-1][:10] if known else None})
     return result
 
 
-def _fits(named, known):
-    """True if the folder's name gives a date that its photos agree with."""
-    if not named or not known:
+def _looks_like_event(name, named, known):
+    """A name with a month or day is an event, even if its photos' dates are still in question.
+
+    A bare year needs photos that agree, as "1968 Mustang" may not be about when they were taken.
+    """
+    if not named or not dates.dates_photos(name):
         return False
+    if named.until or named.precision not in (dates.YEAR, dates.DECADE):
+        return True
     first, last = (day.isoformat() for day in (named.span()[0] - dates.FOLDER_SLACK, named.span()[1] + dates.FOLDER_SLACK))
-    return sum(first <= date <= last for date in known) > len(known) / 2
+    return bool(known) and sum(first <= date <= last for date in known) > len(known) / 2
 
 
 def preselect(library):
@@ -68,6 +73,10 @@ def preselect(library):
                 existing[_identity(path)] = album["id"]
     for folder in candidates(library):
         path = folder["path"]
+        mine = by_folder.get(path)
+        if mine and mine["auto"] and not mine["folder"] and mine["folders"][0] == path and mine["name"] != folder["label"]:
+            with library.db as db:  # the app named it, so the app may name it better
+                db.execute("UPDATE albums SET name = ? WHERE id = ?", (folder["label"], mine["id"]))
         outer = next((by_folder[str(p)] for p in Path(path).parents if str(p) in by_folder), None)
         if folder["looks_like_event"] and not folder["answered"] and (not outer or outer["auto"]):
             if album_id := existing.get(_identity(path)):  # "Backup/2010-07 Lake Trip" is the same event

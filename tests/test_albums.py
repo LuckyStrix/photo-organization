@@ -66,7 +66,7 @@ class Albums(LibraryTest):
         self.add("2010-01/e.jpg", taken="2010:01:02 03:04:05")
         self.add("Backup 2010/f.jpg", taken="2010:01:02 03:04:05")
         self.scan()
-        self.assertEqual(self.names(), {"Lake Trip", "Fair"})
+        self.assertEqual(self.names(), {"Lake Trip", "Fair", "Town"})  # Town has a month, so it's an event whatever its photos say
 
     def test_saying_no_is_remembered(self):
         path = self.add("2010-01 Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
@@ -144,7 +144,9 @@ class Albums(LibraryTest):
         [row] = scan.needs_help(self.library)
         scan.set_date(self.library, [row["id"]], datetime(1980, 1, 1), "decade")
         self.assertEqual(self.folders(), {"2010/2010-07-01 Lake Trip"})
-        self.assertIn("from 2004-03-12 to", " ".join(report.worth_checking(self.library, plan.make_plan(self.library))))
+        [odd] = report.worth_checking(self.library, plan.make_plan(self.library))
+        self.assertEqual((odd["title"], len(odd["photos"])),
+                         ("1 photo in the album “Lake Trip” is from another time (2004-03-12)", 1))
 
     def test_backup_of_an_event_joins_it(self):
         self.add("2010-07 Lake Trip/a.jpg", taken="2010:07:02 10:00:00")
@@ -198,6 +200,30 @@ class Reporting(LibraryTest):
         for i in range(5):
             self.add(f"2003/{i}.jpg", taken="2010:01:02 03:04:05")
         self.library.settings.flag_date_conflicts = False
-        found = " ".join(report.worth_checking(self.library, self.scan()))
-        self.assertIn("5 of 5 photos", found)
-        self.assertIn("5 different photos all say", found)
+        def titles():
+            return " ".join(odd["title"] for odd in report.worth_checking(self.library, plan.make_plan(self.library)))
+        self.scan()
+        self.assertIn("5 photos in “2003” are dated 2010-01-02", titles())
+        self.assertIn("5 photos all have exactly the same date", titles())
+        scan.accept_dates(self.library, [r["id"] for r in self.library.db.execute("SELECT id FROM files")])
+        self.assertEqual(titles(), "")  # never question what the user has confirmed
+
+    def test_month_in_a_year_folder_is_a_month(self):
+        self.add("2003/2003-04 Town/a.jpg", taken="2004:03:12 10:00:00")
+        self.assertEqual(len(self.scan().waiting), 1)
+        [album] = albums.albums(self.library)
+        self.assertEqual((album["name"], album["auto"]), ("Town", 1))
+        scan.accept_dates(self.library, [scan.needs_help(self.library)[0]["id"]])
+        ready = plan.make_plan(self.library)
+        self.assertEqual(ready.album_places, {album["id"]: {"2004/2004-03-12 Town"}})
+
+    def test_clumsy_name_chosen_by_the_app_is_improved(self):
+        self.add("2010-01 Trip/a.jpg", taken="2010:01:02 03:04:05")
+        self.scan()
+        with self.library.db as db:
+            db.execute("UPDATE albums SET name = '2010-01 Trip'")
+        self.scan()
+        self.assertEqual([a["name"] for a in albums.albums(self.library)], ["Trip"])
+        albums.edit(self.library, albums.albums(self.library)[0]["id"], name="Our trip")
+        self.scan()
+        self.assertEqual([a["name"] for a in albums.albums(self.library)], ["Our trip"])

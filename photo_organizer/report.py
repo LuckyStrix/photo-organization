@@ -77,54 +77,94 @@ def summary(report_rows):
 
 
 def worth_checking(library, plan):
-    """Things that aren't certainly wrong, but where a person might spot a mistake."""
-    settled = [item.file for item in plan.items] + plan.already_done
-    settled = [row for row in settled if row["kind"] != "sidecar" and row["date"] and not row["date_problem"]]
+    """Results that may be fine, but where a person could spot a mistake. Never questions the user's own dates.
+
+    Each is {"title": what's odd, "why": what that means, "photos": rows it's about}.
+    """
+    settled = [row for row in [item.file for item in plan.items] + plan.already_done
+               if row["kind"] != "sidecar" and row["date"] and not row["date_problem"] and row["date_source"] != "user"]
     result = []
 
+    def add(title, why, photos=()):
+        result.append({"title": title, "why": why, "photos": list(photos)})
+
     if plan.misplaced:
-        result.append(f"{len(plan.misplaced)} photos already in the library would go somewhere else now, because a date, album "
-                      "or setting changed. To place them again: undo, answer any dates, then copy.")
+        add(f"{_files(plan.misplaced)} already in the library would go somewhere else now",
+            "A date, album or setting changed after copying. To move them, undo the last copy, then copy again.")
+
     events = defaultdict(list)
     for row in settled:
         if row["album"] and row["album"]["type"] == "event" and row["precision"] in (dates.SECOND, dates.DAY):
-            events[row["album"]["name"]].append(row["date"][:10])
-    for name, days in events.items():
-        if datetime.fromisoformat(max(days)) - datetime.fromisoformat(min(days)) > dates.FOLDER_SLACK:
-            result.append(f"The event “{name}” has photos from {min(days)} to {max(days)}.")
+            events[row["album"]["id"]].append(row)
+    for group in events.values():
+        group.sort(key=lambda row: row["date"])
+        middle = _guess(group[(len(group) - 1) // 2])
+        strays = [row for row in group if dates.far_apart(_guess(row), middle, dates.FOLDER_SLACK)]
+        if strays:
+            add(f"{_files(strays)} in the album “{group[0]['album']['name']}” {_are(strays)} from another time ({_when(strays)})",
+                f"The rest of the album is from around {middle.when:%B %Y}. A camera with the wrong date could cause this.", strays)
 
-    disagree, sizes = Counter(), Counter()
+    unlike_folder = defaultdict(list)
     for row in settled:
-        source, guess = Path(row["source"]), _guess(row)
         for folder in Path(row["path"]).parents:
-            sizes[folder] += 1
-            named = dates.parse_folder(folder.name)[0]
-            if named and dates.dates_photos(folder.name) and dates.far_apart(guess, named, dates.FOLDER_SLACK):
-                disagree[folder] += 1
-            if folder == source:
+            named = dates.parse_folder(folder.name)[0] if dates.dates_photos(folder.name) else None
+            if named and dates.far_apart(_guess(row), named, dates.FOLDER_SLACK):
+                unlike_folder[folder, named.describe()].append(row)
+            if named or str(folder) == row["source"]:
                 break
-    for folder, count in disagree.most_common():
-        result.append(f"{count} of {sizes[folder]} photos in “{folder}” were given a date that doesn't fit the folder's name.")
+    for (folder, named), group in unlike_folder.items():
+        add(f"{_files(group)} in “{folder.name}” {_are(group)} dated {_when(group)}",
+            f"The folder's name says {named}. The date came from: {_sources(group)}.", group)
 
-    same_second = defaultdict(int)
+    same_second = defaultdict(list)
     for row in settled:
         if row["precision"] == dates.SECOND and row["kind"] == "image" and not row["lead_id"]:
-            same_second[row["date"]] += 1
-    for when, count in sorted(same_second.items()):
-        if count >= 5:
-            result.append(f"{count} different photos all say {when.replace('T', ' ')}. That date may not be real.")
+            same_second[row["date"]].append(row)
+    for group in same_second.values():
+        if len(group) >= 5:
+            add(f"{_files(group)} all have exactly the same date and time ({_when(group)})",
+                "That usually means the date was set by a program, not a camera, so it may not be when they were taken.", group)
 
-    bare = Counter(dates.camera_name(meta) for row in settled
-                   if row["kind"] == "image" and row["date_source"] == "metadata" and row["date"] >= "1995"
-                   and dates.camera_name(meta := json.loads(row["meta"])) and not dates.has_camera_settings(meta))
-    for camera, count in bare.most_common():
-        result.append(f"{count} photos from “{camera}” have no camera settings. If that's a scanner, these dates are when "
-                      "they were scanned.")
+    bare = defaultdict(list)
+    for row in settled:
+        meta = json.loads(row["meta"])
+        if row["kind"] == "image" and row["date_source"] == "metadata" and row["date"] >= "1995" \
+                and dates.camera_name(meta) and not dates.has_camera_settings(meta):
+            bare[dates.camera_name(meta)].append(row)
+    for camera, group in bare.items():
+        add(f"{_files(group)} may be scans ({camera})",
+            f"They don't say how the picture was taken, as cameras usually do. If they're scans, {_when(group)} is when they were "
+            "scanned.", group)
 
-    by_folder = Counter(str(Path(row["path"]).parent) for row in settled if row["date_source"] == "folder")
-    for folder, count in by_folder.most_common():
-        result.append(f"{count} photos in “{folder}” were dated only from a folder's name.")
+    only_folder = defaultdict(list)
+    for row in settled:
+        if row["date_source"] == "folder":
+            only_folder[Path(row["path"]).parent.name, _guess(row).describe()].append(row)
+    for (folder, when), group in only_folder.items():
+        add(f"{_files(group)} in “{folder}” will be dated {when}",
+            "There's no date inside, so this comes from the name of the folder it's in." if len(group) == 1 else
+            "There's no date inside them, so this comes from the name of the folder they're in.", group)
     return result
+
+
+def _files(group):
+    kinds = {row["kind"] for row in group}
+    word = "video" if kinds == {"video"} else "photo" if "video" not in kinds else "file"
+    return f"{len(group):,} {word}{'' if len(group) == 1 else 's'}"
+
+
+def _are(group):
+    return "is" if len(group) == 1 else "are"
+
+
+def _when(group):
+    guesses = sorted((_guess(row) for row in group), key=lambda g: g.when)
+    first, last = (g.describe()[:10] if g.precision == dates.SECOND else g.describe() for g in (guesses[0], guesses[-1]))
+    return first if first == last else f"{first} to {last}"
+
+
+def _sources(group):
+    return ", ".join(sorted({DATE_SOURCES[row["date_source"]].lower() for row in group}))
 
 
 def _guess(row):

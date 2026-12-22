@@ -159,6 +159,11 @@ class Resolving(unittest.TestCase):
         # Someone already corrected this one.
         self.assertIsNone(resolve(taken="1985:06:01 10:00:00", meta={"Make": "EPSON"})[1])
 
+    def test_scan_whose_other_clues_disagree(self):
+        meta = {"Model": "MX100 series"}
+        self.assertIn("file name says 2013", resolve("last day 2013.jpg", ["1957 Tractor", "2003"], "2019:02:03 10:00:00", meta=meta)[1])
+        self.assertIsNone(resolve("last day 2003.jpg", ["2003"], "2019:02:03 10:00:00", meta=meta)[1])
+
     def test_date_the_file_was_made(self):
         made = {"meta": {"CreateDate": "2015:03:03 10:00:00", "Software": "Adobe Photoshop"}}
         self.assertIn("file was made", resolve(**made)[1])

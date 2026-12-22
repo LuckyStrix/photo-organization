@@ -212,9 +212,7 @@ class App:
         groups = defaultdict(list)
         for row in scan.needs_help(self.library):
             groups[str(Path(row["path"]).parent)].append(row)
-        return [{"folder": folder, "photos": [
-            {"id": r["id"], "name": Path(r["path"]).name, "problem": r["date_problem"],
-             "guess": _describe(r["date"], r["precision"])} for r in rows]} for folder, rows in groups.items()]
+        return [{"folder": folder, "photos": [_photo(r) for r in rows]} for folder, rows in groups.items()]
 
     def read_date(self, text):
         """What a typed date means, to show before it's used."""
@@ -238,7 +236,8 @@ class App:
 
     def list_albums(self):
         found = {c["path"]: c for c in albums.candidates(self.library)}
-        result = [album | {"folders": [found.get(path) or {"path": path, "label": Path(path).name, "photos": 0,
+        places = self.ready().album_places if self.library.scan_finished else {}
+        result = [album | {"places": sorted(places.get(album["id"], ())), "folders": [found.get(path) or {"path": path, "label": Path(path).name, "photos": 0,
                                                            "first": None, "last": None} for path in album["folders"]]}
                   for album in albums.albums(self.library)]
         return {"albums": result, "others": [c for c in found.values() if not c["album_id"]]}
@@ -259,7 +258,8 @@ class App:
         return {"folders": [{"path": path, "count": count} for path, count in ready.folders().items()],
                 "count": len(ready.items), "bytes": ready.bytes_needed(), "free": shutil.disk_usage(self.library.folder).free,
                 "waiting": len(ready.waiting), "duplicates": len(ready.duplicates),
-                "already": len(ready.already_done), "worthChecking": report.worth_checking(self.library, ready)}
+                "already": len(ready.already_done), "worthChecking": [item | {"photos": [_photo(row) for row in item["photos"]]}
+                                  for item in report.worth_checking(self.library, ready)]}
 
     def preview_folder(self, path):
         items = [i for i in self.ready().items if i.dest.rpartition("/")[0] == path]
@@ -390,8 +390,9 @@ def _is_visible_folder(entry):
         return False
 
 
-def _describe(date, precision):
-    return dates.Guess(dates.datetime.fromisoformat(date), precision, "").describe() if date else None
+def _photo(row):
+    guess = dates.Guess(dates.datetime.fromisoformat(row["date"]), row["precision"], "").describe() if row["date"] else None
+    return {"id": row["id"], "name": Path(row["path"]).name, "problem": row["date_problem"], "guess": guess}
 
 
 def make_server(app):

@@ -31,6 +31,7 @@ class Plan:
     duplicates: list = field(default_factory=list)    # (extra copy, the one being kept)
     already_done: list = field(default_factory=list)  # rows with "dest" added
     left_out: list = field(default_factory=list)      # (sidecar, why)
+    album_places: dict = field(default_factory=dict)  # {album id: the folders it has, or will have, in the library}
     misplaced: list = field(default_factory=list)     # in the library, but would go somewhere else now
 
     def folders(self):
@@ -110,6 +111,10 @@ def make_plan(library):
             else:
                 todo.append(row)
         unsure = settings.hold_unsure_dates and (not lead["date"] or lead["date_problem"])
+        if lead["album"] and (lead_hash in done_media or not unsure):
+            place = done_media[lead_hash].rpartition("/")[0] if lead_hash in done_media else \
+                _folder_for(lead, settings, event_folders)
+            plan.album_places.setdefault(lead["album"]["id"], set()).add(place)
         if lead_hash in done_media:
             now = done_media[lead_hash].rpartition("/")[0]
             if unsure or _folder_for(lead, settings, event_folders) != now:

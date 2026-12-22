@@ -13,7 +13,7 @@ from .library import UserError
 
 READ_TAGS = ["DateTimeOriginal", "CreateDate", "CreationDate", "Make", "Model", "Software",
              "ImageWidth", "ImageHeight", "Composite:GPSLatitude", "Composite:GPSLongitude",
-             "Description", "ImageDescription", "Error"]
+             "Description", "ImageDescription", "ExposureTime", "FNumber", "ISO", "FileSource", "Error"]
 
 
 def find():
@@ -60,7 +60,16 @@ class ExifTool:
             self.process.stdin.close()
             self.process = None
 
-    def run(self, *args):
+    def check(self):
+        """Make sure exiftool works at all, so its failure isn't mistaken for photos without dates."""
+        try:
+            if self.run("-ver").strip():
+                return
+        except OSError:
+            pass
+        raise UserError("exiftool, which reads the dates in photos, isn't working. Try installing it again.")
+
+    def run(self, *args, timeout=None):
         """Run one command. Raises OSError if exiftool crashes or hangs; the next call restarts it."""
         if not self.process:
             self._start()
@@ -70,7 +79,7 @@ class ExifTool:
             self.process.stdin.flush()
             output = []
             while True:
-                line = self.lines.get(timeout=self.timeout)
+                line = self.lines.get(timeout=timeout or self.timeout)
                 if line is None:
                     raise OSError("exiftool stopped unexpectedly")
                 if line.strip() == b"{ready}":
@@ -81,20 +90,26 @@ class ExifTool:
             raise OSError("Couldn't read or change this file's details") from e
 
     def read(self, paths):
-        """{path: metadata} for a batch. If the batch fails, tries files singly to isolate the bad one."""
+        """{path: metadata} for a batch. If the batch fails, tries files singly to isolate the bad one.
+
+        {"Unread": True} means we don't know what's in the file, which isn't the same as nothing.
+        """
         try:
             output = self.run("-json", "-n", *(f"-{tag}" for tag in READ_TAGS), *map(str, paths))
             found = {Path(item.pop("SourceFile")): item for item in json.loads(output or "[]")}
-            return {path: found.get(Path(path), {}) for path in paths}
+            return {path: found.get(Path(path), {"Unread": True}) for path in paths}
         except (OSError, ValueError):
             if len(paths) == 1:
-                return {paths[0]: {"Error": "Couldn't read this file's details"}}
+                self.check()
+                return {paths[0]: {"Unread": True}}
             return {k: v for path in paths for k, v in self.read([path]).items()}
 
     def write(self, path, tags):
         """Set tags in place. Returns False, leaving the file alone, if exiftool can't."""
         args = [f"-{name}={' '.join(str(value).split())}" for name, value in tags.items()]
         try:
-            return "1 image files updated" in self.run(*args, "-overwrite_original", str(path))
+            # Writing rewrites the whole file, so allow for big videos on slow drives.
+            timeout = self.timeout + os.path.getsize(path) / 2_000_000
+            return "1 image files updated" in self.run(*args, "-overwrite_original", str(path), timeout=timeout)
         except OSError:
             return False

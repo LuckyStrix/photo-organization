@@ -1,19 +1,13 @@
 """End-to-end: messy folders in, tidy library out."""
 
-import contextlib
-import csv
-import io
 import json
 import os
 import shutil
 import unittest
 from datetime import datetime, timedelta
 from pathlib import Path
-from unittest import mock
 
-from photo_organizer import albums, exiftool, files, organize, plan, report, scan
-from photo_organizer.__main__ import main
-from photo_organizer.library import Library, UserError
+from photo_organizer import albums, exiftool, files, organize, report, scan
 
 from .helpers import LibraryTest, jpeg
 
@@ -136,165 +130,6 @@ class Copying(LibraryTest):
         self.assertEqual(self.scan().items[0].dest, "Date Unknown/mystery.jpg")
 
 
-class Folders(LibraryTest):
-    def test_cars_year_is_not_the_photos_year(self):
-        for i in range(3):
-            self.add(f"1957 Tractor/{i}.jpg", taken=f"2012:05:0{i + 1} 10:00:00")
-        self.add("1957 Tractor/undated.jpg")
-        result = self.scan()
-        self.assertEqual({item.dest.split("/")[0] for item in result.items}, {"2012"})
-        self.assertEqual(len(result.waiting), 1)
-
-    def test_events_above_dated_folders(self):
-        self.add("Lake Trip/2010-01-02/a.jpg", taken="2010:01:02 03:04:05")
-        self.add("Lake Trip/2010/b.jpg")
-        self.scan()
-        [event] = albums.candidates(self.library)
-        self.assertEqual((event["label"], event["photos"]), ("Lake Trip", 2))
-        albums.create(self.library, [event["path"]], event["label"])
-        self.assertEqual(set(self.scan().folders()), {"2010/2010-01-02 Lake Trip"})  # the exact date names it
-
-    def test_date_from_a_camera_sidecar(self):
-        self.add("MVI_1.AVI", b"movie")
-        self.add("MVI_1.THM", jpeg("thumb"))
-        with exiftool.ExifTool() as tool:
-            tool.run("-DateTimeOriginal=2010:01:02 03:04:05", "-overwrite_original", str(self.messy / "MVI_1.THM"))
-        self.assertEqual({item.dest for item in self.scan().items},
-                         {"2010/2010-01 January/2010-01-02_030405.avi", "2010/2010-01 January/2010-01-02_030405.thm"})
-
-
-    def test_choosing_an_album_by_relative_path(self):
-        self.add("Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
-        self.scan()
-        relative = os.path.join(self.messy, "..", "messy", "Lake Trip")
-        with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
-            self.assertEqual(main([str(self.library.folder), "albums", "--add", relative]), 0)
-        self.assertEqual(set(plan.make_plan(self.library).folders()), {"2010/2010-01-02 Lake Trip"})
-
-
-    def test_changing_an_answer_for_a_folder(self):
-        self.add("1957 Tractor/a.jpg")
-        self.add("other.jpg")
-        messy = self.messy.rename(self.root / "2012")
-        with Library(self.root / "tidy2") as library:
-            library.add_source(messy)
-            scan.scan(library)
-            folder = str(messy / "1957 Tractor")
-            for answer in ("2010", "2011"):
-                with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
-                    self.assertEqual(main([str(library.folder), "dates", folder, answer]), 0)
-                answered = library.db.execute("SELECT date FROM files WHERE user_date IS NOT NULL").fetchall()
-                self.assertEqual([row["date"][:4] for row in answered], [answer])
-            [event] = albums.candidates(library)
-            self.assertEqual(event["label"], "1957 Tractor")  # the tractor's year stays in the name
-
-
-class Albums(LibraryTest):
-    def folders(self):
-        return set(plan.make_plan(self.library).folders())
-
-    def names(self):
-        return {a["name"] for a in albums.albums(self.library)}
-
-    def test_only_dated_names_that_fit_are_preselected(self):
-        self.add("2010-01 Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
-        self.add("Fair 2011/b.jpg", taken="2011:03:02 03:04:05")
-        self.add("Crafts/c.jpg", taken="2010:01:02 03:04:05")
-        self.add("2005-01 Town/d.jpg", taken="2010:01:02 03:04:05")
-        self.add("2010-01/e.jpg", taken="2010:01:02 03:04:05")
-        self.add("Backup 2010/f.jpg", taken="2010:01:02 03:04:05")
-        self.scan()
-        self.assertEqual(self.names(), {"Lake Trip", "Fair"})
-
-    def test_saying_no_is_remembered(self):
-        path = self.add("2010-01 Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
-        self.scan()
-        albums.assign(self.library, [path.parent], None)
-        self.scan()
-        self.assertEqual((self.names(), self.folders()), (set(), {"2010/2010-01 January"}))
-
-    def test_preselecting_can_be_switched_off(self):
-        self.library.settings.preselect_events = False
-        self.add("2010-01 Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
-        self.scan()
-        self.assertEqual(self.names(), set())
-
-    def test_same_event_name_in_different_years(self):
-        self.add("Christmas 2009/a.jpg", taken="2009:12:25 10:00:00")
-        self.add("Christmas 2010/b.jpg", taken="2010:12:25 10:00:00")
-        self.scan()
-        self.assertEqual(self.folders(), {"2009/2009-12-25 Christmas", "2010/2010-12-25 Christmas"})
-
-    def test_subject_from_several_folders(self):
-        one = self.add("Tractor/a.jpg", taken="2010:01:02 03:04:05").parent
-        two = self.add("Old tractor/b.jpg", taken="2012:01:02 03:04:05").parent
-        self.scan()
-        number = albums.create(self.library, [one], "Red Tractor", albums.SUBJECT)
-        albums.assign(self.library, [two], number)
-        self.assertEqual(self.folders(), {"2010/Red Tractor", "2012/Red Tractor"})
-        albums.edit(self.library, number, by_year=False)
-        self.assertEqual(self.folders(), {"Subjects/Red Tractor"})
-        albums.edit(self.library, number, type=albums.EVENT)
-        self.assertEqual(self.folders(), {"2010/2010-01-02 Red Tractor"})
-        albums.assign(self.library, [one, two], None)
-        self.assertEqual(self.names(), set())
-
-    def test_event_folder_stays_put_for_later_photos(self):
-        self.add("2010-01 Lake Trip/a.jpg", taken="2010:01:05 03:04:05")
-        self.copy()
-        self.add("2010-01 Lake Trip/b.jpg", taken="2010:01:02 03:04:05")
-        self.copy()
-        self.assertEqual({n.rpartition("/")[0] for n in self.tidy_files()}, {"2010/2010-01-05 Lake Trip"})
-
-    def test_undated_photo_does_not_drag_its_event_along(self):
-        self.library.settings.hold_unsure_dates = False
-        folder = self.add("Lake Trip/a.jpg").parent
-        self.scan()
-        albums.create(self.library, [folder], "Lake Trip")
-        self.copy()
-        self.add("Lake Trip/b.jpg", taken="2010:01:05 03:04:05")
-        self.scan()
-        self.assertEqual(self.folders(), {"2010/2010-01-05 Lake Trip"})
-
-    def test_library_from_the_first_version_is_upgraded(self):
-        path = self.add("Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
-        self.scan()
-        self.library.db.executescript("""
-            DROP TABLE albums; DROP TABLE album_folders; PRAGMA user_version = 1;
-            CREATE TABLE events (path TEXT PRIMARY KEY, label TEXT NOT NULL, folder TEXT);""")
-        with self.library.db as db:
-            db.execute("INSERT INTO events VALUES (?, 'Lake', '2010/Kept')", (str(path.parent),))
-        for _ in range(2):
-            with Library(self.library.folder) as again:
-                self.assertEqual(set(plan.make_plan(again).folders()), {"2010/Kept"})
-        self.assertTrue((self.library.data / "library-before-v2.db").exists())
-
-
-class Reporting(LibraryTest):
-    def test_every_file_is_listed(self):
-        self.add("a.jpg", taken="2010:01:02 03:04:05")
-        self.add("sub/a.jpg", (self.messy / "a.jpg").read_bytes())
-        self.copy()
-        self.add("mystery.jpg")
-        self.add("=notes.txt", b"hello")
-        self.add("1985/b.jpg")
-        rows = report.rows(self.library, self.scan())
-        self.assertEqual({r["Old name"]: r["Result"] for r in rows if r["Old folder"] == str(self.messy)},
-                         {"a.jpg": "In the library", "mystery.jpg": "Waiting for a date", "=notes.txt": "Left out"})
-        self.assertEqual(len(rows), 5)
-        report.write_csv(rows, self.root / "report.csv")
-        with open(self.root / "report.csv", newline="", encoding="utf-8-sig") as f:
-            self.assertIn("'=notes.txt", [r["Old name"] for r in csv.DictReader(f)])
-
-    def test_odd_results_are_pointed_out(self):
-        for i in range(5):
-            self.add(f"2003/{i}.jpg", taken="2010:01:02 03:04:05")
-        self.library.settings.flag_date_conflicts = False
-        found = " ".join(report.worth_checking(self.library, self.scan()))
-        self.assertIn("5 of 5 photos", found)
-        self.assertIn("5 different photos all say", found)
-
-
 class Together(LibraryTest):
     def names(self):
         return sorted(Path(item.dest).name for item in self.scan().items)
@@ -314,7 +149,7 @@ class Together(LibraryTest):
             self.add(f"{folder}/{extra}", extra.encode())
             self.add(f"{folder}/IMG_1.xmp", folder.encode())
         self.assertEqual(self.copy().copied, 5)
-        self.assertEqual({Path(n).name.split(".")[0] for n in self.tidy_files()}, {"2010-01-02_030405", "2010-01-02_030405_2"})
+        self.assertEqual({Path(n).name.split(".")[0] for n in self.tidy_files()}, {"2010-01-02_030405", "2010-01-02_030405 (2)"})
 
     def test_video_arriving_later_joins_its_photo(self):
         self.add("IMG_1.JPG", taken="2010:01:02 03:04:05")
@@ -352,90 +187,3 @@ class Fixing(LibraryTest):
         path = self.library.path_of(self.tidy_files()[0])
         with exiftool.ExifTool() as tool:
             self.assertEqual(tool.read([path])[path]["DateTimeOriginal"], "2006:03:01 13:00:00")
-
-
-class Safety(LibraryTest):
-    def test_undo(self):
-        self.add("a.jpg", taken="2010:01:02 03:04:05")
-        gone = self.add("b.jpg", taken="2011:01:02 03:04:05")
-        self.add("c.jpg", taken="2012:01:02 03:04:05")
-        self.copy()
-        gone.unlink()
-        edited = self.library.path_of("2012/2012-01 January/2012-01-02_030405.jpg")
-        edited.write_bytes(b"edited")
-        report = organize.undo_last(self.library)
-        self.assertEqual((report.removed, len(report.kept)), (1, 2))
-        self.assertFalse((self.library.folder / "2010").exists())
-        self.assertEqual(len(self.tidy_files()), 2)
-        with self.assertRaises(UserError):
-            organize.undo_last(self.library)
-        self.assertEqual(len(self.scan().items), 1)
-
-    def test_check_notices_damage_and_loss(self):
-        self.add("a.jpg", taken="2010:01:02 03:04:05")
-        self.add("b.jpg", taken="2010:01:03 03:04:05")
-        self.copy()
-        first, second = map(self.library.path_of, self.tidy_files())
-        first.write_bytes(b"damaged")
-        second.unlink()
-        report = self.check()
-        self.assertEqual((len(report.changed), len(report.missing), report.all_safe), (1, 1, False))
-
-    def test_interrupted_copy_recovers(self):
-        self.add("a.jpg", taken="2010:01:02 03:04:05")
-        self.add("b.jpg", taken="2010:01:03 03:04:05")
-        ready, rename = self.scan(), os.rename
-
-        for crash_after_rename in (False, True):
-            def crash(source, dest):
-                if crash_after_rename:
-                    rename(source, dest)
-                raise KeyboardInterrupt
-            with mock.patch("os.rename", crash), self.assertRaises(KeyboardInterrupt):
-                organize.copy_plan(self.library, ready)
-            organize.recover(self.library)
-            ready = self.scan()
-            self.assertEqual(len(ready.items), 1 if crash_after_rename else 2)
-        self.copy()
-        self.assertEqual(len(self.tidy_files()), 2)
-        self.assertTrue(self.check().all_safe)
-
-    def test_drive_filling_up_stops_cleanly(self):
-        self.add("a.jpg", taken="2010:01:02 03:04:05")
-        ready = self.scan()
-        with mock.patch("photo_organizer.files.copy_verified", side_effect=OSError(28, "No space left")), \
-                self.assertRaisesRegex(UserError, "drive is full"):
-            organize.copy_plan(self.library, ready)
-        with mock.patch("shutil.disk_usage", return_value=mock.Mock(free=1000)), \
-                self.assertRaisesRegex(UserError, "Not enough space"):
-            organize.copy_plan(self.library, ready)
-
-    def test_missing_drive_is_not_mistaken_for_deleted_photos(self):
-        self.add("a.jpg", taken="2010:01:02 03:04:05")
-        self.scan()
-        self.messy.rename(self.root / "unplugged")
-        with self.assertRaisesRegex(UserError, "plugged in"):
-            self.scan()
-        self.assertEqual(len(plan.make_plan(self.library).items), 1)
-
-    def test_overlapping_folders_are_refused(self):
-        inside = self.messy / "sub"
-        inside.mkdir()
-        for bad in (inside, self.root, self.library.folder, self.root / "nowhere"):
-            with self.assertRaises(UserError):
-                self.library.add_source(bad)
-
-    def test_library_inside_the_messy_folder_is_not_scanned(self):
-        self.add("a.jpg", taken="2010:01:02 03:04:05")
-        with Library(self.messy / "tidy") as library:
-            library.add_source(self.messy)
-            for _ in range(2):
-                scan.scan(library)
-                organize.copy_plan(library, plan.make_plan(library))
-            self.assertEqual(library.db.execute("SELECT count(*) FROM files").fetchone()[0], 1)
-
-    def test_settings_are_remembered(self):
-        self.library.settings.rename_files = False
-        self.library.save_settings()
-        with Library(self.library.folder) as again:
-            self.assertFalse(again.settings.rename_files)

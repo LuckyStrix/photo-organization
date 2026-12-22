@@ -2,6 +2,7 @@
 
 import calendar
 import json
+import os
 import re
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
@@ -11,6 +12,7 @@ from pathlib import Path
 from . import dates
 from .albums import EVENT
 from .files import os_path, safe_name
+from .library import UserError
 
 
 @dataclass
@@ -27,8 +29,9 @@ class Plan:
     items: list = field(default_factory=list)
     waiting: list = field(default_factory=list)       # held until someone checks the date
     duplicates: list = field(default_factory=list)    # (extra copy, the one being kept)
-    already_done: list = field(default_factory=list)
-    left_out: list = field(default_factory=list)      # sidecars, when switched off
+    already_done: list = field(default_factory=list)  # rows with "dest" added
+    left_out: list = field(default_factory=list)      # (sidecar, why)
+    misplaced: list = field(default_factory=list)     # in the library, but would go somewhere else now
 
     def folders(self):
         """{folder: number of files}, for the preview."""
@@ -41,6 +44,8 @@ class Plan:
 # --- Plan ------------------------------------------------------------------
 
 def make_plan(library):
+    if not library.scan_finished:
+        raise UserError("The photos haven't been fully scanned yet. Scan first.")
     db, settings = library.db, library.settings
     plan = Plan()
     rows = [dict(r) for r in db.execute("SELECT * FROM files WHERE present AND hash IS NOT NULL ORDER BY path")]
@@ -69,6 +74,10 @@ def make_plan(library):
             row = keepers[by_id[row["lead_id"]]["hash"]]
         return row
 
+    done = db.execute("SELECT original_hash, lead_hash, dest FROM copies WHERE state = 'done'").fetchall()
+    done_media = {r["original_hash"]: r["dest"] for r in done if not r["lead_hash"]}
+    done_sidecars = {(r["lead_hash"], r["original_hash"]): r["dest"] for r in done if r["lead_hash"]}
+
     # Units: a lead photo with everything that travels with it.
     units = defaultdict(list)
     for keeper in keepers.values():
@@ -78,17 +87,16 @@ def make_plan(library):
         if row["kind"] == "sidecar" and row["lead_id"]:
             lead = lead_of(row)
             key = (lead["hash"], row["hash"])
-            if not settings.copy_sidecars:
-                plan.left_out.append(row)
+            if not settings.copy_sidecars and key not in done_sidecars:
+                plan.left_out.append((row, "Copying sidecar files is switched off."))
             elif key in seen:
                 plan.duplicates.append((row, lead))
             else:
                 seen.add(key)
                 units[lead["hash"]].append(row)
+        elif row["kind"] == "sidecar":
+            plan.left_out.append((row, "No matching photo was found for this sidecar file."))
 
-    done = db.execute("SELECT original_hash, lead_hash, dest FROM copies WHERE state = 'done'").fetchall()
-    done_media = {r["original_hash"]: r["dest"] for r in done if not r["lead_hash"]}
-    done_sidecars = {(r["lead_hash"], r["original_hash"]) for r in done if r["lead_hash"]}
     event_folders = _event_folders(albums, keepers.values())
     names = _Names(library, [r["dest"] for r in done])
 
@@ -96,15 +104,19 @@ def make_plan(library):
         lead = keepers[lead_hash]
         todo = []
         for row in members:
-            is_done = (lead_hash, row["hash"]) in done_sidecars if row["kind"] == "sidecar" else row["hash"] in done_media
-            if is_done:
+            row["dest"] = done_sidecars.get((lead_hash, row["hash"])) if row["kind"] == "sidecar" else done_media.get(row["hash"])
+            if row["dest"]:
                 plan.already_done.append(row)
             else:
                 todo.append(row)
+        unsure = settings.hold_unsure_dates and (not lead["date"] or lead["date_problem"])
+        if lead_hash in done_media:
+            now = done_media[lead_hash].rpartition("/")[0]
+            if unsure or _folder_for(lead, settings, event_folders) != now:
+                plan.misplaced.append(lead)
         if not todo:
             continue
-        unsure = not lead["date"] or lead["date_problem"]
-        if unsure and settings.hold_unsure_dates and lead_hash not in done_media:
+        if unsure and lead_hash not in done_media:
             plan.waiting.extend(todo)
             continue
         if lead_hash in done_media:  # e.g. a Live Photo's video that turned up later
@@ -123,29 +135,43 @@ def make_plan(library):
     return plan
 
 
+_TRUST = {"user": 0, "metadata": 0, "clock fix": 0, "folder": 2, "title": 2, "uploaded": 3, "modified": 3}
+
+
 def _keep_order(row):
     """Of identical files, prefer the one whose location says the most."""
     path = Path(row["path"])
     looks_copied = bool(re.search(r"copy|\(\d+\)$", path.stem, re.I))
-    return (row["date_source"] != "user", bool(row["date_problem"]), row["album"] is None,
+    return (bool(row["date_problem"]), _TRUST.get(row["date_source"], 1), row["album"] is None,
             row["lead_id"] is None and row["kind"] == "video", looks_copied, len(path.parts), row["path"])
 
 
 def _event_folders(albums, rows):
     """{album id: folder} for events. Once an event has photos in the library, its folder stays the same."""
-    first = {}
+    photos = defaultdict(list)
     for row in rows:
         if row["album"] and row["album"]["type"] == EVENT and row["date"] and not row["date_problem"]:
-            best = first.get(row["album"]["id"])
-            if not best or _exactness(row) < _exactness(best):
-                first[row["album"]["id"]] = row
+            photos[row["album"]["id"]].append(row)
     return {id: albums[id]["folder"] or f"{_year(row)}/{_date_text(row)} {safe_name(albums[id]['name'], 60)}"
-            for id, row in first.items()}
+            for id, group in photos.items() for row in [_first_of_event(group)]}
 
 
-def _exactness(row):
-    """Sorts exact dates before approximate ones, then by date."""
-    return row["precision"] not in (dates.SECOND, dates.DAY), row["date"]
+def _first_of_event(rows):
+    """The photo an event is dated by. One stray date mustn't move the whole event."""
+    def fits(row):
+        guess = dates.Guess(datetime.fromisoformat(row["date"]), row["precision"], "")
+        named = [g for p in Path(row["path"]).parents if dates.dates_photos(p.name) and (g := dates.parse_folder(p.name)[0])]
+        return named and not dates.far_apart(guess, named[0], dates.FOLDER_SLACK)
+    rows = [row for row in rows if fits(row)] or rows
+    vagueness = {dates.SECOND: 0, dates.DAY: 0, dates.MONTH: 1, dates.YEAR: 2, dates.DECADE: 3}
+    best = min(vagueness[row["precision"]] for row in rows)
+    rows = sorted((row for row in rows if vagueness[row["precision"]] == best), key=lambda row: row["date"])
+    # Start from the middle and go back while there's no gap of more than a month.
+    i = (len(rows) - 1) // 2
+    days = [datetime.fromisoformat(row["date"]) for row in rows]
+    while i and days[i] - days[i - 1] <= dates.FOLDER_SLACK:
+        i -= 1
+    return rows[i]
 
 
 def _year(row):
@@ -197,7 +223,7 @@ def _endings(rows, lead):
         number, unique = 1, ending
         while unique in result:
             number += 1
-            unique = f"_{number}{ending}"
+            unique = f" ({number}){ending}"
         result.append(unique)
     return result
 
@@ -218,4 +244,4 @@ class _Names:
         return candidate
 
     def _used(self, dest):
-        return dest.casefold() in self.taken or Path(os_path(self.library.path_of(dest))).exists()
+        return dest.casefold() in self.taken or os.path.lexists(os_path(self.library.path_of(dest)))

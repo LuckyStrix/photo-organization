@@ -32,8 +32,7 @@ def candidates(library):
         found[str(folder)].append(row)
         while folder != source:  # "Beach Trip/2009-06-14/IMG_1.JPG" belongs to the beach trip too
             folder = folder.parent
-            if folder != source:
-                found[str(folder)].append(row)
+            found[str(folder)].append(row)
     result = []
     for folder, rows in sorted(found.items()):
         name = Path(folder).name
@@ -44,7 +43,7 @@ def candidates(library):
                     not any(date[:4] == str(named.when.year) for date in known):
                 label = name  # the year isn't when these were taken, so it's part of the name
             result.append({"path": folder, "label": label, "photos": len(rows), "album_id": chosen.get(folder),
-                           "answered": folder in chosen, "looks_like_event": _fits(named, known),
+                           "answered": folder in chosen, "looks_like_event": dates.dates_photos(name) and _fits(named, known),
                            "first": known[0][:10] if known else None, "last": known[-1][:10] if known else None})
     return result
 
@@ -59,29 +58,52 @@ def _fits(named, known):
 
 def preselect(library):
     """Make an event of each dated, named folder the user hasn't decided about yet."""
-    if library.settings.preselect_events:
-        for folder in candidates(library):
-            if folder["looks_like_event"] and not folder["answered"]:
-                create(library, [folder["path"]], folder["label"])
+    if not library.settings.preselect_events:
+        return
+    existing, by_folder = {}, {}
+    for album in albums(library):
+        for path in album["folders"]:
+            by_folder[path] = album
+            if album["type"] == EVENT:
+                existing[_identity(path)] = album["id"]
+    for folder in candidates(library):
+        path = folder["path"]
+        outer = next((by_folder[str(p)] for p in Path(path).parents if str(p) in by_folder), None)
+        if folder["looks_like_event"] and not folder["answered"] and (not outer or outer["auto"]):
+            if album_id := existing.get(_identity(path)):  # "Backup/2010-07 Lake Trip" is the same event
+                assign(library, [path], album_id, auto=True)
+            else:
+                existing[_identity(path)] = create(library, [path], folder["label"], auto=True)
+
+
+def _identity(path):
+    name = Path(path).name
+    return dates.folder_label(name).casefold(), dates.parse_folder(name)[0]
 
 
 # --- Changes ---------------------------------------------------------------
 
-def create(library, folders, name, type=EVENT, by_year=True):
+def create(library, folders, name, type=EVENT, by_year=True, auto=False):
     """Make an album from old folders, taking them out of any other album. Returns its number."""
     _check(name, type)
     with library.db as db:
-        album_id = db.execute("INSERT INTO albums (name, type, by_year) VALUES (?, ?, ?)",
-                              (name.strip(), type, by_year)).lastrowid
-    assign(library, folders, album_id)
+        album_id = db.execute("INSERT INTO albums (name, type, by_year, auto) VALUES (?, ?, ?, ?)",
+                              (name.strip(), type, by_year, auto)).lastrowid
+    assign(library, folders, album_id, auto)
     return album_id
 
 
-def assign(library, folders, album_id):
+def assign(library, folders, album_id, auto=False):
     """Put old folders in an album. Use None for "this isn't an album", which is remembered."""
     if album_id is not None:
         get(library, album_id)
     with library.db as db:
+        if album_id is not None and not auto:
+            # An album includes everything inside its folders, so take over what the app chose there by itself.
+            db.execute("UPDATE albums SET auto = 0 WHERE id = ?", (album_id,))
+            chosen = db.execute("SELECT path FROM album_folders JOIN albums ON albums.id = album_id WHERE auto").fetchall()
+            inside = [row["path"] for row in chosen if any(Path(row["path"]).is_relative_to(f) for f in folders)]
+            db.executemany("DELETE FROM album_folders WHERE path = ?", [(path,) for path in inside])
         db.executemany("INSERT OR REPLACE INTO album_folders (path, album_id) VALUES (?, ?)",
                        [(str(folder), album_id) for folder in folders])
         db.execute("DELETE FROM albums WHERE id NOT IN (SELECT album_id FROM album_folders WHERE album_id IS NOT NULL)")
@@ -94,9 +116,10 @@ def edit(library, album_id, name=None, type=None, by_year=None):
     type = album["type"] if type is None else type
     by_year = album["by_year"] if by_year is None else by_year
     _check(name, type)
+    same = (name.strip(), type) == (album["name"], album["type"])
     with library.db as db:
-        db.execute("UPDATE albums SET name = ?, type = ?, by_year = ?, folder = NULL WHERE id = ?",
-                   (name.strip(), type, by_year, album_id))
+        db.execute("UPDATE albums SET name = ?, type = ?, by_year = ?, folder = ?, auto = 0 WHERE id = ?",
+                   (name.strip(), type, by_year, album["folder"] if same else None, album_id))
 
 
 def get(library, album_id):

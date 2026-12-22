@@ -1,5 +1,6 @@
 """A library: the tidy folder, plus the small database that remembers what was done."""
 
+import os
 import shutil
 import sqlite3
 from pathlib import Path
@@ -26,11 +27,14 @@ CREATE TABLE files (
     meta TEXT NOT NULL DEFAULT '{}', -- JSON from exiftool, or from a Google Takeout file
     present INTEGER NOT NULL DEFAULT 1,
     lead_id INTEGER,                 -- the photo this file belongs with
-    user_date TEXT, user_precision TEXT,
     date TEXT, precision TEXT, date_source TEXT,
     date_problem TEXT                -- why a person should look at the date
 );
 CREATE INDEX files_hash ON files(hash);
+
+-- The user's own dates. Kept by content, so they follow a photo that's moved, renamed or
+-- duplicated, and never stick to a different photo that takes over its name.
+CREATE TABLE answers (hash TEXT PRIMARY KEY, date TEXT NOT NULL, precision TEXT NOT NULL);
 
 -- Things the scan came across and did not include. Nothing is skipped silently.
 CREATE TABLE notices (source TEXT NOT NULL, path TEXT NOT NULL, reason TEXT NOT NULL, message TEXT NOT NULL);
@@ -41,7 +45,8 @@ CREATE TABLE albums (
     name TEXT NOT NULL,
     type TEXT NOT NULL,                  -- event or subject
     by_year INTEGER NOT NULL DEFAULT 1,  -- subjects: inside each year, or one folder for all years
-    folder TEXT                          -- events: where it is in the library, once something was copied
+    folder TEXT,                         -- events: where it is in the library, once something was copied
+    auto INTEGER NOT NULL DEFAULT 0      -- chosen by the app, and not yet touched by the user
 );
 -- Which old folders make up each album. No album_id means the user said it isn't one.
 CREATE TABLE album_folders (path TEXT PRIMARY KEY, album_id INTEGER);
@@ -62,7 +67,7 @@ CREATE TABLE copies (
     lead_hash TEXT,                  -- for sidecars: the photo they belong with
     original_hash TEXT NOT NULL,
     final_hash TEXT NOT NULL,
-    state TEXT NOT NULL              -- copying, done, undone
+    state TEXT NOT NULL              -- copying, done, undoing, undone
 );
 CREATE INDEX copies_hash ON copies(original_hash);
 """
@@ -71,11 +76,17 @@ CREATE INDEX copies_hash ON copies(original_hash);
 UPGRADES = {
     1: """
         CREATE TABLE albums (id INTEGER PRIMARY KEY, name TEXT NOT NULL, type TEXT NOT NULL,
-            by_year INTEGER NOT NULL DEFAULT 1, folder TEXT);
+            by_year INTEGER NOT NULL DEFAULT 1, folder TEXT, auto INTEGER NOT NULL DEFAULT 0);
         CREATE TABLE album_folders (path TEXT PRIMARY KEY, album_id INTEGER);
         INSERT INTO albums (id, name, type, folder) SELECT rowid, label, 'event', folder FROM events;
         INSERT INTO album_folders (path, album_id) SELECT path, rowid FROM events;
         DROP TABLE events;
+        CREATE TABLE answers (hash TEXT PRIMARY KEY, date TEXT NOT NULL, precision TEXT NOT NULL);
+        INSERT OR IGNORE INTO answers SELECT hash, user_date, user_precision FROM files
+            WHERE user_date IS NOT NULL AND hash IS NOT NULL;
+        ALTER TABLE files DROP COLUMN user_date;
+        ALTER TABLE files DROP COLUMN user_precision;
+        UPDATE files SET hash = NULL;  -- read them again, as we now look at more details
     """,
 }
 
@@ -85,11 +96,14 @@ class UserError(Exception):
 
 
 class Library:
-    def __init__(self, folder):
-        self.folder = Path(folder).expanduser().resolve()
+    def __init__(self, folder, create=True):
+        self.folder = full_path(folder)
         self.data = self.folder / DATA_FOLDER
+        if not create and not is_library(self.folder):
+            raise UserError(f"There's no tidy library at {self.folder} yet. Check the name, or scan some photos into it first.")
         try:
             Path(os_path(self.data)).mkdir(parents=True, exist_ok=True)
+            self._lock = _lock(self.data / "lock")
             self.db = sqlite3.connect(self.data / "library.db")
         except (OSError, sqlite3.Error) as e:
             raise UserError(f"Can't use {self.folder} as the library: {e}") from e
@@ -98,12 +112,41 @@ class Library:
         if version == 0:
             self.db.executescript(f"BEGIN; {SCHEMA} PRAGMA user_version = {SCHEMA_VERSION}; COMMIT;")
         elif version > SCHEMA_VERSION:
-            self.db.close()
+            self.close()
             raise UserError("This library was made by a newer version of Photo Organizer. Please update the app.")
         for old in range(version or SCHEMA_VERSION, SCHEMA_VERSION):
             shutil.copy2(self.data / "library.db", self.data / f"library-before-v{old + 1}.db")
             self.db.executescript(f"BEGIN; {UPGRADES[old]} PRAGMA user_version = {old + 1}; COMMIT;")
         self.settings = settings_module.load(self.db)
+        self.recover()
+
+    def recover(self):
+        """Tidy up after copying or undoing was interrupted, even by a power cut."""
+        shutil.rmtree(self.data / "working", ignore_errors=True)
+        for row in self.db.execute("SELECT * FROM copies WHERE state IN ('copying', 'undoing')").fetchall():
+            exists = os.path.lexists(os_path(self.path_of(row["dest"])))
+            # A damaged arrival still counts as done, so that a check compares it and reports it.
+            state = "done" if exists else "undone"
+            with self.db as db:
+                db.execute("UPDATE copies SET state = ? WHERE id = ?", (state, row["id"]))
+        self.release_events()
+
+    def release_events(self):
+        """An event with nothing left in the library is free to get a new folder."""
+        with self.db as db:
+            db.execute("""UPDATE albums SET folder = NULL WHERE folder IS NOT NULL AND NOT EXISTS (SELECT 1 FROM copies
+                          WHERE state = 'done' AND substr(dest, 1, length(folder) + 1) = folder || '/')""")
+
+    @property
+    def scan_finished(self):
+        """False before the first scan, and if the latest one was interrupted."""
+        row = self.db.execute("SELECT value FROM settings WHERE key = 'scan_finished'").fetchone()
+        return bool(row) and row["value"] == "true"
+
+    @scan_finished.setter
+    def scan_finished(self, value):
+        with self.db as db:
+            db.execute("INSERT OR REPLACE INTO settings VALUES ('scan_finished', ?)", ("true" if value else "false",))
 
     def save_settings(self):
         settings_module.save(self.db, self.settings)
@@ -115,10 +158,10 @@ class Library:
         return [row["path"] for row in self.db.execute("SELECT path FROM sources ORDER BY path")]
 
     def add_source(self, folder):
-        path = Path(folder).expanduser().resolve()
+        path = full_path(folder)
         if not path.is_dir():
             raise UserError(f"Can't find the folder {path}. If it's on a drive, check that it's plugged in.")
-        if path.is_relative_to(self.folder):
+        if path.is_relative_to(self.folder) or is_library(path):
             raise UserError("That folder is inside the tidy library. Choose the messy folder instead.")
         for other in map(Path, self.sources()):
             if path != other and (path.is_relative_to(other) or other.is_relative_to(path)):
@@ -126,11 +169,51 @@ class Library:
         with self.db:
             self.db.execute("INSERT OR IGNORE INTO sources VALUES (?)", (str(path),))
 
+    def remove_source(self, folder):
+        """Stop looking in a folder. Photos already copied from it stay in the library."""
+        path = str(full_path(folder))
+        if path not in self.sources():
+            raise UserError(f"{path} isn't one of the folders being organized.")
+        with self.db as db:
+            db.execute("DELETE FROM sources WHERE path = ?", (path,))
+            db.execute("DELETE FROM notices WHERE source = ?", (path,))
+            db.execute("UPDATE files SET present = 0 WHERE source = ?", (path,))
+
     def close(self):
         self.db.close()
+        self._lock.close()
 
     def __enter__(self):
         return self
 
     def __exit__(self, *_):
         self.close()
+
+
+def full_path(text):
+    try:
+        return Path(text).expanduser().resolve()
+    except (OSError, RuntimeError, ValueError) as e:
+        raise UserError(f"{text} isn't a folder this computer can find.") from e
+
+
+def is_library(folder):
+    """True for a tidy library, however it was reached (another drive letter, a link, a mount)."""
+    return os.path.exists(os_path(Path(folder) / DATA_FOLDER / "library.db"))
+
+
+def _lock(path):
+    """Hold a file so that only one app at a time can use this library. Released if the app dies."""
+    f = open(path, "a+b")
+    try:
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError as e:
+        f.close()
+        raise UserError("This library is already open in another window. Close that one first.") from e
+    return f

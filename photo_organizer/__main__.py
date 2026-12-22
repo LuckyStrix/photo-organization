@@ -1,13 +1,14 @@
 """Command line, mainly for development. The desktop app will use the same functions."""
 
 import argparse
+import sqlite3
 import sys
 from collections import defaultdict
 from datetime import datetime
 from pathlib import Path
 
 from . import albums, organize, plan, report, scan
-from .library import Library, UserError
+from .library import Library, UserError, full_path
 from .settings import LAYOUTS
 
 
@@ -17,6 +18,11 @@ def show_progress(done, total, message):
 
 
 def cmd_scan(library, args):
+    if args.remove:
+        library.remove_source(args.remove)
+        print(f"No longer looking in {args.remove}.")
+        if not library.sources():
+            return
     for folder in args.folders:
         library.add_source(folder)
     scan.scan(library, show_progress)
@@ -30,22 +36,27 @@ def cmd_albums(library, args):
     type = albums.SUBJECT if args.subject else albums.EVENT if args.event else None
     by_year = False if args.one_folder else True if args.by_year else None
     if args.add or args.remove:
-        known = {c["path"]: c for c in albums.candidates(library)}
-        folders = [str(Path(folder).expanduser().resolve()) for folder in args.add or args.remove]
+        labels = {c["path"]: c["label"] for c in albums.candidates(library)}
+        folders = [str(full_path(folder)) for folder in args.add or args.remove]
+        holding = {str(p) for row in library.db.execute("SELECT path FROM files WHERE present") for p in Path(row["path"]).parents}
         for folder in folders:
-            if folder not in known:
-                raise UserError(f"{folder} isn't in the list of folders that could be albums.")
+            if folder not in holding:
+                raise UserError(f"No scanned photos are in {folder}.")
         if args.remove:
             albums.assign(library, folders, None)
         elif args.number:
             albums.assign(library, folders, args.number)
         else:
-            args.number = albums.create(library, folders, args.name or known[folders[0]]["label"])
+            args.number = albums.create(library, folders, args.name or labels.get(folders[0]) or Path(folders[0]).name)
     changes = {"name": args.name, "type": type, "by_year": by_year}
     if any(value is not None for value in changes.values()):
         if not args.number:
             raise UserError("Say which album to change, with its number.")
         albums.edit(library, args.number, **changes)
+        if by_year is not None and albums.get(library, args.number)["type"] == albums.EVENT:
+            print("Note: --by-year and --one-folder only make a difference for subjects.\n")
+    if library.settings.layout != "albums":
+        print("Note: albums aren't used while the layout setting is month or year.\n")
 
     found = albums.candidates(library)
     print("Albums")
@@ -66,14 +77,20 @@ def cmd_dates(library, args):
     if args.accept_all:
         scan.accept_dates(library, [row["id"] for row in waiting])
     elif args.which:
-        if args.which.isdigit():
+        if args.which.isdecimal():
+            if Path(args.which).exists():
+                raise UserError(f"{args.which} is both a photo's number and a folder here. For the folder, write ./{args.which}")
             chosen = [int(args.which)]
+            row = library.db.execute("SELECT path FROM files WHERE present AND kind != 'sidecar' AND id = ?", chosen).fetchone()
+            if not row:
+                raise UserError(f"There's no photo number {args.which}.")
+            print(row["path"])
         else:
-            folder = Path(args.which).expanduser().resolve()
+            folder = full_path(args.which)
             chosen = [row["id"] for row in waiting if Path(row["path"]).is_relative_to(folder)]
             if not chosen and args.date != "ok":  # nothing waiting, so change the earlier answers
                 chosen = [row["id"] for row in library.db.execute(
-                    "SELECT id, path FROM files WHERE present AND user_date IS NOT NULL")
+                    "SELECT id, path FROM files WHERE present AND hash IN (SELECT hash FROM answers)")
                     if Path(row["path"]).is_relative_to(folder)]
         if not chosen:
             raise UserError("No photos in that folder are waiting for a date or have an answer to change.")
@@ -108,15 +125,24 @@ def cmd_preview(library, args):
         print(f"{count:6} {folder}")
     print(f"\n{len(result.items)} to copy ({result.bytes_needed() / 1e6:.0f} MB), {len(result.duplicates)} extra copies "
           f"skipped, {len(result.waiting)} waiting for a date, {len(result.already_done)} already done")
+    if result.left_out:
+        print(f"{len(result.left_out)} sidecar files left out; `report` says why")
 
 
 def cmd_copy(library, args):
-    report = organize.copy_plan(library, plan.make_plan(library), show_progress)
+    if args.missing:
+        print(f"{organize.forget_missing(library)} files were missing from the library.")
+    ready = plan.make_plan(library)
+    report = organize.copy_plan(library, ready, show_progress)
     print(f"Copied {report.copied}. Saved a corrected date in {report.dates_saved}.")
     if report.dates_not_saved:
-        print(f"{report.dates_not_saved} are a type that can't hold a corrected date; it's in the file name instead.")
+        print(f"{report.dates_not_saved} are a type of file that a corrected date can't be saved inside.")
+    for path in report.dates_failed:
+        print(f"Copied, but the corrected date couldn't be saved in it: {path}")
     for path, why in report.failed:
         print(f"Not copied: {path}: {why}")
+    if ready.waiting:
+        print(f"{len(ready.waiting)} are waiting for you to check their date.")
     return 1 if report.failed else 0
 
 
@@ -124,19 +150,27 @@ def cmd_check(library, args):
     report = organize.check(library, plan.make_plan(library), not args.quick, show_progress)
     print(f"{report.safe} of {report.found} photos and videos are in the library. {report.waiting} waiting for a date.")
     for title, entries in (("Not copied", report.not_copied), ("Missing from the library", report.missing),
-                           ("Changed since copying", report.changed),
+                           ("Changed since copying", report.changed), ("New since the last scan", report.new),
+                           ("Folder not found", report.sources_gone),
                            ("Couldn't be read", [f"{p}: {why}" for p, why in report.unreadable])):
         for entry in entries:
             print(f"{title}: {entry}")
-    print("Everything is accounted for." if report.all_safe else "Keep the originals until the above is sorted out.")
+    if report.left_out:
+        print(f"\n{len(report.left_out)} other things weren't copied, because they don't look like photos or videos:")
+        for path, why in report.left_out[:10]:
+            print(f"  {path}: {why}")
+        if len(report.left_out) > 10:
+            print("  ...and more. `report` lists them all.")
+    print("\nEvery photo and video found is safely in the library." if report.all_safe
+          else "\nKeep the originals until the above is sorted out.")
     return 0 if report.all_safe else 1
 
 
 def cmd_report(library, args):
     result = plan.make_plan(library)
-    path = Path(args.file).expanduser() if args.file else library.folder / "report.csv"
+    path = full_path(args.file) if args.file else library.folder / "report.csv"
     rows = report.rows(library, result)
-    report.write_csv(rows, path)
+    report.write_csv(library, rows, path)
     for title, counts in report.summary(rows).items():
         print(f"\n{title}")
         for name, count in counts:
@@ -157,7 +191,7 @@ def cmd_undo(library, args):
 def cmd_settings(library, args):
     for change in args.changes:
         name, _, value = change.partition("=")
-        if not hasattr(library.settings, name):
+        if name not in vars(library.settings):
             raise UserError(f"There's no setting called {name}.")
         if name == "layout":
             if value not in LAYOUTS:
@@ -184,7 +218,9 @@ def main(argv=None):
         sub.set_defaults(run=run)
         return sub
 
-    command("scan", cmd_scan, "look for photos").add_argument("folders", nargs="*", help="messy folders to add")
+    sub = command("scan", cmd_scan, "look for photos")
+    sub.add_argument("folders", nargs="*", help="messy folders to add")
+    sub.add_argument("--remove", metavar="FOLDER", help="stop looking in a folder")
     sub = command("albums", cmd_albums, "list albums, or make and change them")
     sub.add_argument("number", nargs="?", type=int, help="the album to change, or to add folders to")
     group = sub.add_mutually_exclusive_group()
@@ -203,20 +239,30 @@ def main(argv=None):
     sub.add_argument("date", nargs="?", help="like 2009-06-14, 2009-06, 2009 or 1980s, or 'ok' to use the app's guess")
     sub.add_argument("--accept-all", action="store_true", help="use the best guess for all of them")
     command("preview", cmd_preview, "show what copying would do")
-    command("copy", cmd_copy, "copy photos into the library")
+    command("copy", cmd_copy, "copy photos into the library").add_argument(
+        "--missing", action="store_true", help="also bring back files that were deleted from the library")
     command("check", cmd_check, "confirm everything arrived").add_argument("--quick", action="store_true")
-    command("report", cmd_report, "explain what happened to every file, as a spreadsheet").add_argument("file", nargs="?")
+    command("report", cmd_report, "explain what happened to every file, as a spreadsheet").add_argument(
+        "file", nargs="?", help="where to save it (default: report.csv in the library)")
     command("undo", cmd_undo, "remove the copies made by the last run")
     command("settings", cmd_settings, "show or change settings").add_argument("changes", nargs="*", metavar="NAME=VALUE")
 
     args = parser.parse_args(argv)
     for stream in (sys.stdout, sys.stderr):  # Windows consoles may not be able to show every file name
-        stream.reconfigure(errors="replace")
+        if hasattr(stream, "reconfigure"):
+            stream.reconfigure(errors="replace")
     try:
-        with Library(args.library) as library:
+        with Library(args.library, create=args.run in (cmd_scan, cmd_settings)) as library:
             return args.run(library, args) or 0
     except UserError as e:
         print(e, file=sys.stderr)
+        return 2
+    except KeyboardInterrupt:
+        print("\nStopped. Nothing was damaged; run the command again to carry on.", file=sys.stderr)
+        return 130
+    except sqlite3.Error as e:
+        print(f"Couldn't use the library's records. Check that the drive is plugged in, has space and isn't "
+              f"read-only. ({e})", file=sys.stderr)
         return 2
 
 

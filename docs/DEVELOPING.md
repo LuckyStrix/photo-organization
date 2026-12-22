@@ -2,6 +2,8 @@
 
 Plain Python with no packages to install. Run the tests with `python3 -m unittest`; they need exiftool.
 
+`tests/test_stress.py` does random things to random messy folders and checks that nothing is ever lost. After changing how files are planned, copied or undone, run more of it: `STRESS_ROUNDS=300 python3 -m unittest tests.test_stress`.
+
 ## How it fits together
 
 ```
@@ -31,7 +33,9 @@ scan.py ──> database ──> plan.py ──> organize.py
 3. Leave nothing out silently. If a file isn't copied, it's in `notices`, in the plan's `waiting`, `duplicates` or `left_out`, or in the copy report's `failed`.
 4. Photos and details about them never leave the computer.
 5. Raise `UserError` with plain wording for anything a user can act on.
-6. Use `files.os_path()` when opening paths, so that deep folders work on Windows.
+6. When clues about a date disagree, ask. A wrong date nobody notices is worse than a question.
+7. Never say photos are safe unless that was checked just now.
+8. Use `files.os_path()` when opening paths, so that deep folders work on Windows.
 
 ## Common changes
 

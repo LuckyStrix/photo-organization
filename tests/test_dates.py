@@ -33,11 +33,27 @@ class Folders(unittest.TestCase):
             ("New Folder (3)", None, ""),
             ("1920x1080", None, ""),
             ("Noël à Québec", None, "Noël à Québec"),
-            ("2003-05 to 2003-07 Summer", "2003", "Summer"),
+            ("2003-05 to 2003-07 Lake", "2003", "Lake"),
             ("2003-05-01 to 2003-05-09 Lake", "May 2003", "Lake"),
-            ("2003-05 to 2004-05 First year", "2000s", "First year"),
-            ("1998-2003 School", None, "School"),
-            ("2003-04 Town", "April 2003", "Town"),
+            ("2003-05 to 2004-05 First year", "2003 to 2004", "First year"),
+            ("1998-2003 School", "1998 to 2003", "School"),
+            ("2003-04 Town", "2003 to 2004", "Town"),  # April, or a winter, or a school year
+            ("2003-05 Town", "May 2003", "Town"),
+            ("Hockey 2010-11", "2010 to 2011", "Hockey"),
+            ("June-August 2009", "2009", ""),
+            ("2009-06 to 08", "2009", ""),
+            ("14-20 June 2009", "2009", ""),
+            ("2003 & 2004", "2003 to 2004", ""),
+            ("1999 — 2003", "1999 to 2003", ""),
+            ("Spring 2004 to Fall 2005", "2004 to 2005", ""),
+            ("1970s-1980s", "1970 to 1989", ""),
+            ("before 1960", None, ""),
+            ("2009-6-14 Fair", "2009-06-14", "Fair"),
+            ("1920X1080", None, ""),
+            ("Canon EOS 2000D", None, "Canon EOS 2000D"),
+            ("Roll 12-14 1998", "1998", ""),
+            ("Seagate 2012", "2012", ""),
+            ("Summer 2004", "2004", ""),
             ("Mark and Jan 2010", "January 2010", "Mark and"),
         ]:
             with self.subTest(name):
@@ -53,6 +69,8 @@ class Filenames(unittest.TestCase):
             ("Screenshot 2019-02-03 at 10.11.12.png", "2019-02-03 10:11"),
             ("IMG-20190614-WA0001.jpg", "2019-06-14"),
             ("2009-06-14.jpg", "2009-06-14"),
+            ("WhatsApp Image 2019-06-14 at 10.30.22 PM.jpeg", "2019-06-14 22:30"),
+            ("Screen Shot 2019-06-14 at 12.05.06 AM.png", "2019-06-14 00:05"),
             ("DSC_1234.jpg", None),
             ("IMG_20091340.jpg", None),
             ("120090614999.jpg", None),
@@ -78,7 +96,13 @@ class Resolving(unittest.TestCase):
     def test_clock_reset(self):
         guess, problem = resolve(folders=["Christmas 2003"], taken="2000:01:01 00:03:10")
         self.assertEqual(guess.describe(), "2003")
-        self.assertIn("reset", problem)
+        self.assertIn("clock", problem)
+        camera = {"Model": "PowerShot A70", "ISO": 100}
+        self.assertIn("clock", resolve(taken="1980:01:04 10:00:00", meta=camera)[1])
+        self.assertIn("clock", resolve(taken="2021:01:01 00:00:10", meta=camera)[1])
+        self.assertIn("clock", resolve("a.mov", taken="2014:12:31 19:00:00", meta=camera)[1])
+        self.assertIn("reset", resolve(taken="2005:01:09 10:00:00", meta=camera, resets=[datetime(2005, 1, 1)])[1])
+        self.assertIsNone(resolve("IMG_20150101_000612.jpg", taken="2015:01:01 00:06:12", meta=camera)[1])
 
     def test_conflicts(self):
         self.assertIn("“Christmas 2003”", resolve(folders=["Christmas 2003"], taken="2012:05:05 10:00:00")[1])
@@ -103,23 +127,64 @@ class Resolving(unittest.TestCase):
 
     def test_year_that_may_not_be_a_date(self):
         self.assertIn("inside “2012”", resolve(folders=["1957 Tractor", "2012"])[1])
-        self.assertIsNone(resolve(folders=["1957 Tractor", "2012"], taken="2012:05:05 10:00:00")[1])
+        self.assertIn("1957", resolve(folders=["1957 Tractor", "2012"], taken="2012:05:05 10:00:00")[1])
         self.assertIsNone(resolve(folders=["2012-05-05 Fair", "2010"])[1])
         self.assertIsNone(resolve(folders=["Christmas 1985", "Scans 2015"])[1])
 
-    def test_backup_folders_do_not_date_photos(self):
-        self.assertEqual(resolve(folders=["Backup 2015"])[0].source, "modified")
+    def test_old_prints_photographed_with_a_phone(self):
+        phone = {"Model": "iPhone 6", "ISO": 50, "ExposureTime": 0.03}
+        self.assertIsNotNone(resolve(folders=["Wedding 1962"], taken="2016:05:05 10:00:00", meta=phone)[1])
+        self.assertIsNotNone(resolve("Christmas 1985.jpg", taken="2016:05:05 10:00:00", meta=phone)[1])
+
+    def test_folders_about_copying_do_not_date_photos(self):
+        for name in ("Backup 2015", "Grandma's scans 2015", "John's iPhone backup 2019", "Seagate 2012",
+                     "facebook-someone-2020-01-05", "takeout-20200105T101112Z-001", "Sicherung 2015", "CD burned 2003-04-05"):
+            with self.subTest(name):
+                self.assertEqual(resolve(folders=[name])[0].source, "modified")
+                self.assertIsNone(resolve(folders=[name], taken="2009:05:05 10:00:00")[1])
         self.assertEqual(resolve(folders=["Photos from 2015"])[0].source, "folder")
 
-    def test_misleading_years(self):
-        def cleaned(folders, *years):
-            found = [dates.Guess(datetime(y, 6, 1), "second", "metadata") for y in years]
-            return dates.without_misleading_years(folders, [found] * len(folders))[0]
-        self.assertEqual(cleaned(["1957 Tractor"], 2012, 2012, 2012), "Tractor")
-        self.assertEqual(cleaned(["2001 Cottage", "2012"], 2012, 2012, 2012), "Cottage")
-        self.assertEqual(cleaned(["1957 Tractor"], 2012), "1957 Tractor")                 # too little to go on
-        self.assertEqual(cleaned(["Christmas 2003"], 2012, 2012, 2012), "Christmas 2003")  # could be the clock
-        self.assertEqual(cleaned(["2003-04 Town", "2012"], 2012, 2012, 2012), "2003-04 Town")
+    def test_real_cameras_are_not_scanners(self):
+        for model in ("MB860", "HP PhotoSmart 43x Series"):
+            meta = {"Model": model, "ExposureTime": 0.01}
+            guess, problem = resolve(folders=["2011-07 Beach"], taken="2011:07:09 14:22:10", meta=meta)
+            self.assertEqual((guess.source, problem), ("metadata", None))
+
+    def test_more_scanners(self):
+        for meta in ({"Make": "EPSON", "Model": "FF-680W"}, {"Model": "ENVY 4500 series"}, {"Make": "NORITSU KOKI"},
+                     {"Software": "SilverFast 8"}, {"FileSource": 2}, {"Model": "Nikon LS-5000 ED"}):
+            with self.subTest(meta):
+                self.assertIsNotNone(resolve(folders=["2015-03-03"], taken="2015:03:03 10:00:00", meta=meta)[1])
+        self.assertIsNotNone(resolve("Scan_20150303.jpg", folders=["2015"])[1])
+        # Someone already corrected this one.
+        self.assertIsNone(resolve(taken="1985:06:01 10:00:00", meta={"Make": "EPSON"})[1])
+
+    def test_date_the_file_was_made(self):
+        made = {"meta": {"CreateDate": "2015:03:03 10:00:00", "Software": "Adobe Photoshop"}}
+        self.assertIn("file was made", resolve(**made)[1])
+        self.assertIsNone(resolve("Screenshot_20150303-100000.png", meta=dict(made["meta"]))[1])
+        self.assertIsNone(resolve("clip.mp4", meta={"CreateDate": "2015:03:03 10:00:00"})[1])
+
+    def test_vague_folder_alone_asks(self):
+        self.assertIn("anything from", resolve(folders=["Hockey 2010-11"])[1])
+        self.assertIsNone(resolve(folders=["Hockey 2010-11"], taken="2011:01:05 10:00:00")[1])
+
+    def test_google_upload_time_is_not_a_date_taken(self):
+        self.assertIn("added to Google", resolve(folders=["Photos from 2016"], takeout={"taken": 1462500000, "uploaded": 1462500005})[1])
+        self.assertIsNone(resolve(takeout={"taken": 1262500000, "uploaded": 1462500005})[1])
+
+    def test_corrected_xmp(self):
+        xmp = dates.Guess(datetime(2009, 6, 14), "second", "xmp")
+        self.assertIn(".xmp", resolve(taken="2005:03:01 10:00:00", xmp_date=xmp)[1])
+        self.assertEqual(resolve(xmp_date=xmp)[0].when.year, 2009)
+
+    def test_counters_are_not_years(self):
+        for name in ("IMG_2003.jpg", "DSC_2010.jpg", "100_2003.jpg", "P1012003.jpg", "DSC02003.jpg"):
+            with self.subTest(name):
+                self.assertEqual(resolve(name)[0].source, "modified")
+
+    def test_unread_file(self):
+        self.assertIn("couldn't be read", resolve("IMG_20090614_101112.jpg", meta={"Unread": True})[1])
 
     def test_impossible_dates_are_ignored(self):
         for bad in ("0000:00:00 00:00:00", "2009:02:31 10:00:00", "2199:01:01 10:00:00", "garbage"):

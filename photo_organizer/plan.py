@@ -26,7 +26,7 @@ class Plan:
     items: list = field(default_factory=list)
     waiting: list = field(default_factory=list)       # held until someone checks the date
     duplicates: list = field(default_factory=list)    # (extra copy, the one being kept)
-    already_done: int = 0
+    already_done: list = field(default_factory=list)
     left_out: list = field(default_factory=list)      # sidecars, when switched off
 
     def folders(self):
@@ -43,8 +43,13 @@ def suggest_events(library):
     """Old folders whose names mean something, for the user to tick the real events."""
     chosen = {row["path"] for row in library.db.execute("SELECT path FROM events")}
     found = defaultdict(list)
-    for row in library.db.execute("SELECT path, date, date_problem FROM files WHERE present AND kind != 'sidecar'"):
-        found[str(Path(row["path"]).parent)].append(row)
+    for row in library.db.execute("SELECT source, path, date, date_problem FROM files WHERE present AND kind != 'sidecar'"):
+        folder, source = Path(row["path"]).parent, Path(row["source"])
+        found[str(folder)].append(row)
+        while folder != source:  # "Beach Trip/2009-06-14/IMG_1.JPG" belongs to the beach trip too
+            folder = folder.parent
+            if folder != source:
+                found[str(folder)].append(row)
     result = []
     for folder, rows in sorted(found.items()):
         if label := dates.folder_label(Path(folder).name):
@@ -122,7 +127,7 @@ def make_plan(library):
         for row in members:
             is_done = (lead_hash, row["hash"]) in done_sidecars if row["kind"] == "sidecar" else row["hash"] in done_media
             if is_done:
-                plan.already_done += 1
+                plan.already_done.append(row)
             else:
                 todo.append(row)
         if not todo:
@@ -159,12 +164,17 @@ def _event_folders(library, events, rows):
     for row in rows:
         if row["event"] and row["date"] and not row["date_problem"]:
             best = first.get(row["event"])
-            if not best or row["date"] < best["date"]:
+            if not best or _exactness(row) < _exactness(best):
                 first[row["event"]] = row
     result = {path: event["folder"] for path, event in events.items() if event["folder"]}
     for path, row in first.items():
         result.setdefault(path, f"{_year(row)}/{_date_text(row)} {safe_name(events[path]['label'], 60)}")
     return result
+
+
+def _exactness(row):
+    """Sorts exact dates before approximate ones, then by date."""
+    return row["precision"] not in (dates.SECOND, dates.DAY), row["date"]
 
 
 def _year(row):

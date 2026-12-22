@@ -7,6 +7,7 @@ dist/
 # Personal photos and library data must never end up in this public repo.
 .photo-organizer/
 *.db
+report.csv
 *.[jJ][pP][gG]
 *.[jJ][pP][eE][gG]
 *.[hH][eE][iI][cC]

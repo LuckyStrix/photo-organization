@@ -1,5 +1,8 @@
 """End-to-end: messy folders in, tidy library out."""
 
+import contextlib
+import csv
+import io
 import json
 import os
 import shutil
@@ -8,7 +11,8 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from unittest import mock
 
-from photo_organizer import exiftool, files, organize, plan, scan
+from photo_organizer import exiftool, files, organize, plan, report, scan
+from photo_organizer.__main__ import main
 from photo_organizer.library import Library, UserError
 
 from .helpers import LibraryTest, jpeg
@@ -60,7 +64,7 @@ class Copying(LibraryTest):
         self.assertEqual(len(self.tidy_files()), 3)
         self.add("late.jpg", taken="2010:01:02 03:04:05")
         result = self.scan()
-        self.assertEqual((len(result.items), result.already_done), (1, 3))
+        self.assertEqual((len(result.items), len(result.already_done)), (1, 3))
         self.copy()
         self.assertEqual(len(self.tidy_files()), 4)
 
@@ -130,6 +134,67 @@ class Copying(LibraryTest):
         self.add("mystery.jpg")
         self.library.settings.hold_unsure_dates = False
         self.assertEqual(self.scan().items[0].dest, "Date Unknown/mystery.jpg")
+
+
+class Folders(LibraryTest):
+    def test_cars_year_is_not_the_photos_year(self):
+        for i in range(3):
+            self.add(f"1957 Tractor/{i}.jpg", taken=f"2012:05:0{i + 1} 10:00:00")
+        self.add("1957 Tractor/undated.jpg")
+        result = self.scan()
+        self.assertEqual({item.dest.split("/")[0] for item in result.items}, {"2012"})
+        self.assertEqual(len(result.waiting), 1)
+
+    def test_events_above_dated_folders(self):
+        self.add("Lake Trip/2010-01-02/a.jpg", taken="2010:01:02 03:04:05")
+        self.add("Lake Trip/2010/b.jpg")
+        self.scan()
+        [event] = plan.suggest_events(self.library)
+        self.assertEqual((event["label"], event["photos"]), ("Lake Trip", 2))
+        plan.choose_event(self.library, event["path"])
+        self.assertEqual(set(self.scan().folders()), {"2010/2010-01-02 Lake Trip"})  # the exact date names it
+
+    def test_date_from_a_camera_sidecar(self):
+        self.add("MVI_1.AVI", b"movie")
+        self.add("MVI_1.THM", jpeg("thumb"))
+        with exiftool.ExifTool() as tool:
+            tool.run("-DateTimeOriginal=2010:01:02 03:04:05", "-overwrite_original", str(self.messy / "MVI_1.THM"))
+        self.assertEqual({item.dest for item in self.scan().items},
+                         {"2010/2010-01 January/2010-01-02_030405.avi", "2010/2010-01 January/2010-01-02_030405.thm"})
+
+
+    def test_choosing_an_event_by_relative_path(self):
+        self.add("Lake Trip/a.jpg", taken="2010:01:02 03:04:05")
+        self.scan()
+        relative = os.path.join(self.messy, "..", "messy", "Lake Trip")
+        with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
+            self.assertEqual(main([str(self.library.folder), "events", "--choose", relative]), 0)
+        self.assertEqual(set(plan.make_plan(self.library).folders()), {"2010/2010-01-02 Lake Trip"})
+
+
+class Reporting(LibraryTest):
+    def test_every_file_is_listed(self):
+        self.add("a.jpg", taken="2010:01:02 03:04:05")
+        self.add("sub/a.jpg", (self.messy / "a.jpg").read_bytes())
+        self.copy()
+        self.add("mystery.jpg")
+        self.add("=notes.txt", b"hello")
+        self.add("1985/b.jpg")
+        rows = report.rows(self.library, self.scan())
+        self.assertEqual({r["Old name"]: r["Result"] for r in rows if r["Old folder"] == str(self.messy)},
+                         {"a.jpg": "In the library", "mystery.jpg": "Waiting for a date", "=notes.txt": "Left out"})
+        self.assertEqual(len(rows), 5)
+        report.write_csv(rows, self.root / "report.csv")
+        with open(self.root / "report.csv", newline="", encoding="utf-8-sig") as f:
+            self.assertIn("'=notes.txt", [r["Old name"] for r in csv.DictReader(f)])
+
+    def test_odd_results_are_pointed_out(self):
+        for i in range(5):
+            self.add(f"2003/{i}.jpg", taken="2010:01:02 03:04:05")
+        self.library.settings.flag_date_conflicts = False
+        found = " ".join(report.worth_checking(self.library, self.scan()))
+        self.assertIn("5 of 5 photos", found)
+        self.assertIn("5 different photos all say", found)
 
 
 class Together(LibraryTest):

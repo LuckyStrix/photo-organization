@@ -17,6 +17,7 @@ scan.py ──> database ──> plan.py ──> organize.py
 | `dates.py` | Date rules. Pure functions, so they're easy to test and extend |
 | `plan.py` | Decides where everything goes, without touching any files |
 | `organize.py` | Carries out a plan, checks the result, undoes it |
+| `report.py` | Explains the result for every file, and points out odd ones |
 | `exiftool.py` | Talks to exiftool |
 | `files.py` | File types, safe names, hashing, copying |
 | `settings.py` | What users can switch on and off |

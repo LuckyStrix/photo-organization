@@ -36,6 +36,7 @@ python3 -m photo_organizer ~/Tidy events               # list possible events; -
 python3 -m photo_organizer ~/Tidy dates                # photos whose date needs checking
 python3 -m photo_organizer ~/Tidy preview              # see the result before anything is copied
 python3 -m photo_organizer ~/Tidy copy
+python3 -m photo_organizer ~/Tidy report               # explain what happened to every file
 python3 -m photo_organizer ~/Tidy check                # confirm everything arrived
 python3 -m photo_organizer ~/Tidy undo                 # remove the last batch of copies
 ```
@@ -43,6 +44,19 @@ python3 -m photo_organizer ~/Tidy undo                 # remove the last batch o
 ## How dates are chosen
 
 The app uses the best clue it can find: the date inside the photo, Google Takeout data, the file name, the folder name, and finally the file's modified date. If the clues disagree, or there aren't any good ones, the photo waits for you to decide and the rest carry on.
+
+Answer for one photo by its number, or for a whole folder at once:
+
+```sh
+python3 -m photo_organizer ~/Tidy dates 525 2009-06-14
+python3 -m photo_organizer ~/Tidy dates "~/MessyPhotos/Old Prints" 1980s   # or 2009-06, 2009, or ok for the app's guess
+```
+
+## Checking the results
+
+`report` prints a summary, points out results that look odd, and saves `report.csv` in the tidy library. Open that in Excel or LibreOffice to see where every file went, where its date came from, and why anything was left out.
+
+The report contains your folder and file names, so look it over before sharing it.
 
 ## Settings
 

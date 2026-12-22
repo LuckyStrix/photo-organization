@@ -2,9 +2,11 @@
 
 import argparse
 import sys
+from collections import defaultdict
 from datetime import datetime
+from pathlib import Path
 
-from . import organize, plan, scan
+from . import organize, plan, report, scan
 from .library import Library, UserError
 from .settings import LAYOUTS
 
@@ -25,30 +27,52 @@ def cmd_scan(library, args):
 
 
 def cmd_events(library, args):
+    known = {event["path"] for event in plan.suggest_events(library)}
     for folder in args.choose:
-        plan.choose_event(library, folder)
+        path = str(Path(folder).expanduser().resolve())
+        if path not in known:
+            raise UserError(f"{folder} isn't in the list of possible events.")
+        plan.choose_event(library, path)
     for event in plan.suggest_events(library):
         print(f"[{'x' if event['chosen'] else ' '}] {event['label']}: {event['photos']} files, "
               f"{event['first']} to {event['last']}\n      {event['path']}")
 
 
 def cmd_dates(library, args):
+    waiting = scan.needs_help(library)
     if args.accept_all:
-        scan.accept_dates(library, [row["id"] for row in scan.needs_help(library)])
-    elif args.id:
+        scan.accept_dates(library, [row["id"] for row in waiting])
+    elif args.which:
+        if args.which.isdigit():
+            chosen = [int(args.which)]
+        else:
+            folder = Path(args.which).expanduser().resolve()
+            chosen = [row["id"] for row in waiting if Path(row["path"]).is_relative_to(folder)]
+        if not chosen:
+            raise UserError("No photos in that folder are waiting for a date.")
         if not args.date:
-            raise UserError("Give a date as well, such as 2009-06-14, 2009-06, 2009 or 1980s.")
+            raise UserError("Give a date as well, such as 2009-06-14, 2009-06, 2009 or 1980s, or 'ok' for the app's guess.")
         for form, precision in (("%Y-%m-%d", "day"), ("%Y-%m", "month"), ("%Y", "year"), ("%Ys", "decade")):
             try:
                 when = datetime.strptime(args.date, form)
             except ValueError:
                 continue
-            scan.set_date(library, [args.id], when.replace(hour=12), precision)
+            scan.set_date(library, chosen, when.replace(hour=12), precision)
             break
         else:
-            raise UserError("Write the date like 2009-06-14, 2009-06, 2009 or 1980s.")
+            if args.date != "ok":
+                raise UserError("Write the date like 2009-06-14, 2009-06, 2009 or 1980s, or 'ok' for the app's guess.")
+            scan.accept_dates(library, chosen)
+        print(f"Updated {len(chosen)}.")
+    folders = defaultdict(list)
     for row in scan.needs_help(library):
-        print(f"{row['id']:6} {row['path']}\n       {row['date_problem']}")
+        folders[str(Path(row["path"]).parent)].append(row)
+    for folder, rows in folders.items():
+        print(f"\n{folder}  ({len(rows)} waiting)")
+        for row in rows if args.all else rows[:3]:
+            print(f"{row['id']:6} {Path(row['path']).name}\n       {row['date_problem']}")
+        if len(rows) > 3 and not args.all:
+            print(f"       ...and {len(rows) - 3} more (add --all to see them)")
 
 
 def cmd_preview(library, args):
@@ -56,7 +80,7 @@ def cmd_preview(library, args):
     for folder, count in result.folders().items():
         print(f"{count:6} {folder}")
     print(f"\n{len(result.items)} to copy ({result.bytes_needed() / 1e6:.0f} MB), {len(result.duplicates)} extra copies "
-          f"skipped, {len(result.waiting)} waiting for a date, {result.already_done} already done")
+          f"skipped, {len(result.waiting)} waiting for a date, {len(result.already_done)} already done")
 
 
 def cmd_copy(library, args):
@@ -79,6 +103,21 @@ def cmd_check(library, args):
             print(f"{title}: {entry}")
     print("Everything is accounted for." if report.all_safe else "Keep the originals until the above is sorted out.")
     return 0 if report.all_safe else 1
+
+
+def cmd_report(library, args):
+    result = plan.make_plan(library)
+    path = Path(args.file).expanduser() if args.file else library.folder / "report.csv"
+    rows = report.rows(library, result)
+    report.write_csv(rows, path)
+    for title, counts in report.summary(rows).items():
+        print(f"\n{title}")
+        for name, count in counts:
+            print(f"{count:6} {name}")
+    print("\nWorth checking")
+    for line in report.worth_checking(library, result) or ["Nothing stood out."]:
+        print(f"  - {line}")
+    print(f"\nEvery file is listed in {path}")
 
 
 def cmd_undo(library, args):
@@ -121,12 +160,14 @@ def main(argv=None):
     command("scan", cmd_scan, "look for photos").add_argument("folders", nargs="*", help="messy folders to add")
     command("events", cmd_events, "list possible events").add_argument("--choose", nargs="+", default=[], metavar="FOLDER")
     sub = command("dates", cmd_dates, "list photos whose date needs checking, or set one")
-    sub.add_argument("id", nargs="?", type=int)
-    sub.add_argument("date", nargs="?")
+    sub.add_argument("which", nargs="?", help="a photo's number, or a folder to answer for everything waiting in it")
+    sub.add_argument("--all", action="store_true", help="list every photo")
+    sub.add_argument("date", nargs="?", help="like 2009-06-14, 2009-06, 2009 or 1980s, or 'ok' to use the app's guess")
     sub.add_argument("--accept-all", action="store_true", help="use the best guess for all of them")
     command("preview", cmd_preview, "show what copying would do")
     command("copy", cmd_copy, "copy photos into the library")
     command("check", cmd_check, "confirm everything arrived").add_argument("--quick", action="store_true")
+    command("report", cmd_report, "explain what happened to every file, as a spreadsheet").add_argument("file", nargs="?")
     command("undo", cmd_undo, "remove the copies made by the last run")
     command("settings", cmd_settings, "show or change settings").add_argument("changes", nargs="*", metavar="NAME=VALUE")
 

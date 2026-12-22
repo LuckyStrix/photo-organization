@@ -33,6 +33,11 @@ class Folders(unittest.TestCase):
             ("New Folder (3)", None, ""),
             ("1920x1080", None, ""),
             ("Noël à Québec", None, "Noël à Québec"),
+            ("2003-05 to 2003-07 Summer", "2003", "Summer"),
+            ("2003-05-01 to 2003-05-09 Lake", "May 2003", "Lake"),
+            ("2003-05 to 2004-05 First year", "2000s", "First year"),
+            ("1998-2003 School", None, "School"),
+            ("2003-04 Town", "April 2003", "Town"),
             ("Mark and Jan 2010", "January 2010", "Mark and"),
         ]:
             with self.subTest(name):
@@ -87,6 +92,34 @@ class Resolving(unittest.TestCase):
         self.assertIn("scanned", resolve(**scanner)[1])
         guess, problem = resolve(folders=["1985"], **scanner)
         self.assertEqual((guess.describe(), problem), ("1985", None))
+
+    def test_printers_that_scan(self):
+        for model, scanned in (("MX100 series", True), ("Officejet 1000", True), ("EPSON Scan", True),
+                               ("Canon PowerShot S100", False), ("DMC-FZ50", False), ("COOLPIX P100", False)):
+            with self.subTest(model):
+                problem = resolve(taken="2015:03:03 10:00:00", meta={"Model": model})[1]
+                self.assertEqual(problem is not None, scanned)
+        self.assertIn("scanned", resolve(meta={"Model": "MX100 series"})[1])
+
+    def test_year_that_may_not_be_a_date(self):
+        self.assertIn("inside “2012”", resolve(folders=["1957 Tractor", "2012"])[1])
+        self.assertIsNone(resolve(folders=["1957 Tractor", "2012"], taken="2012:05:05 10:00:00")[1])
+        self.assertIsNone(resolve(folders=["2012-05-05 Fair", "2010"])[1])
+        self.assertIsNone(resolve(folders=["Christmas 1985", "Scans 2015"])[1])
+
+    def test_backup_folders_do_not_date_photos(self):
+        self.assertEqual(resolve(folders=["Backup 2015"])[0].source, "modified")
+        self.assertEqual(resolve(folders=["Photos from 2015"])[0].source, "folder")
+
+    def test_misleading_years(self):
+        def cleaned(folders, *years):
+            found = [dates.Guess(datetime(y, 6, 1), "second", "metadata") for y in years]
+            return dates.without_misleading_years(folders, [found] * len(folders))[0]
+        self.assertEqual(cleaned(["1957 Tractor"], 2012, 2012, 2012), "Tractor")
+        self.assertEqual(cleaned(["2001 Cottage", "2012"], 2012, 2012, 2012), "Cottage")
+        self.assertEqual(cleaned(["1957 Tractor"], 2012), "1957 Tractor")                 # too little to go on
+        self.assertEqual(cleaned(["Christmas 2003"], 2012, 2012, 2012), "Christmas 2003")  # could be the clock
+        self.assertEqual(cleaned(["2003-04 Town", "2012"], 2012, 2012, 2012), "2003-04 Town")
 
     def test_impossible_dates_are_ignored(self):
         for bad in ("0000:00:00 00:00:00", "2009:02:31 10:00:00", "2199:01:01 10:00:00", "garbage"):

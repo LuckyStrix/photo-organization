@@ -95,7 +95,7 @@ def _read_files(library, progress):
         for start in range(0, len(waiting), BATCH):
             batch = waiting[start:start + BATCH]
             progress(start, len(waiting), "Reading photos")
-            details = exiftool.read([row["path"] for row in batch if row["kind"] != "sidecar"])
+            details = exiftool.read([row["path"] for row in batch if not row["path"].lower().endswith((".json", ".aae"))])
             with db:
                 for row in batch:
                     meta = details.get(row["path"], {})
@@ -201,14 +201,32 @@ def update_dates(library):
     db = library.db
     fixes = db.execute("SELECT * FROM clock_fixes ORDER BY id DESC").fetchall()
     takeout = takeout_by_file(library)
-    updates = []
-    for row in db.execute("SELECT * FROM files WHERE present AND hash IS NOT NULL AND kind != 'sidecar'"):
+    rows = [dict(r) for r in db.execute("SELECT * FROM files WHERE present AND hash IS NOT NULL ORDER BY path")]
+    sidecar_meta = {}  # cameras put a video's date in its .thm, and photo editors use .xmp
+    for row in rows:
+        row["meta"] = json.loads(row["meta"])
+        if row["kind"] == "sidecar" and row["lead_id"] and dates.from_metadata(row["meta"]):
+            sidecar_meta.setdefault(row["lead_id"], row["meta"])
+    media = [row for row in rows if row["kind"] != "sidecar"]
+    inside = defaultdict(list)  # folder: the dates inside its photos, at any depth
+    for row in media:
+        if not dates.from_metadata(row["meta"]) and row["id"] in sidecar_meta:
+            row["meta"] = sidecar_meta[row["id"]] | row["meta"]
+        if guess := dates.trusted_date(row["meta"]):
+            for parent in Path(row["path"]).parents:
+                inside[parent].append(guess)
+
+    updates, folder_names = [], {}
+    for row in media:
         if row["user_date"]:
             updates.append((row["user_date"], row["user_precision"], "user", None, row["id"]))
             continue
         path, source = Path(row["path"]), Path(row["source"])
-        folders = [source.name, *path.parent.relative_to(source).parts][::-1]
-        guess, problem = dates.resolve(path.name, folders, json.loads(row["meta"]), row["mtime"],
+        if path.parent not in folder_names:
+            parents = [p for p in path.parents if p.is_relative_to(source)]
+            folder_names[path.parent] = dates.without_misleading_years(
+                [p.name for p in parents], [inside[p] for p in parents])
+        guess, problem = dates.resolve(path.name, folder_names[path.parent], row["meta"], row["mtime"],
                                        takeout.get(row["id"]), fixes, library.settings.flag_date_conflicts)
         updates.append((guess and guess.when.isoformat(), guess and guess.precision, guess and guess.source,
                         problem, row["id"]))

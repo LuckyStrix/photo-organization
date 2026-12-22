@@ -42,7 +42,7 @@ def check(library, folder, progress=lambda done, total, message: None):
                 hashes[path] = files.hash_file(path)
             except OSError as e:
                 hashes[path] = None
-                report.unreadable.append((path, e.strerror or str(e)))
+                report.unreadable.append((_plain(path), e.strerror or str(e)))
         return hashes[path]
 
     for i, (path, size) in enumerate(ours):
@@ -53,15 +53,20 @@ def check(library, folder, progress=lambda done, total, message: None):
         if candidates and (wanted := digest(path)) and any(digest(c) == wanted for c in candidates):
             report.safe += 1
         else:
-            report.missing.append(os.path.relpath(path, library.folder))
+            report.missing.append(os.path.relpath(path, files.os_path(library.folder)))
     progress(len(ours), len(ours), "Comparing with your backup")
     return report
+
+
+def _plain(path):
+    """Without the marks Windows needs for long paths, for showing to people."""
+    return str(path).replace("\\\\?\\UNC\\", "\\\\").replace("\\\\?\\", "")
 
 
 def _files_in(folder, skip, report):
     """(path, size) of everything below a folder, apart from the app's own records and the report."""
     def problem(error):
-        report.unreadable.append((error.filename, error.strerror))
+        report.unreadable.append((_plain(error.filename), error.strerror))
     top = files.os_path(folder)
     for here, folders, names in os.walk(top, onerror=problem):
         folders[:] = [f for f in folders if f != DATA_FOLDER and not (skip and os.path.join(here, f) == files.os_path(skip))]

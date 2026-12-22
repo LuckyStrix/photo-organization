@@ -1,6 +1,6 @@
 # Developing
 
-Plain Python. The engine needs no packages; Pillow and pi-heif are for looking at pictures, pywebview for the window, and onnxruntime and numpy for the optional AI. It does without any of them if it has to. Run the tests with `python3 -m unittest`; they need exiftool.
+Plain Python. The engine needs no packages; Pillow and pi-heif are for looking at pictures, pywebview for the window, and onnxruntime and numpy for the optional AI. It does without any of them if it has to. Run the tests with `python3 -m tests`, or one file with `python3 -m unittest tests.test_dates`. They need exiftool and Pillow.
 
 `tests/test_stress.py` does random things to random messy folders and checks that nothing is ever lost. After changing how files are planned, copied or undone, run more of it: `STRESS_ROUNDS=300 python3 -m unittest tests.test_stress`.
 

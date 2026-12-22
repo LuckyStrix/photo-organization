@@ -20,4 +20,4 @@ jobs:
       - if: runner.os == 'Windows'
         run: choco install exiftool -y --no-progress
       - run: pip install pillow pi-heif
-      - run: python -m unittest -v
+      - run: python -m tests

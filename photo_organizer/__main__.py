@@ -27,12 +27,12 @@ def cmd_scan(library, args):
 
 
 def cmd_events(library, args):
-    known = {event["path"] for event in plan.suggest_events(library)}
+    known = {event["path"]: event["label"] for event in plan.suggest_events(library)}
     for folder in args.choose:
         path = str(Path(folder).expanduser().resolve())
         if path not in known:
             raise UserError(f"{folder} isn't in the list of possible events.")
-        plan.choose_event(library, path)
+        plan.choose_event(library, path, known[path])
     for event in plan.suggest_events(library):
         print(f"[{'x' if event['chosen'] else ' '}] {event['label']}: {event['photos']} files, "
               f"{event['first']} to {event['last']}\n      {event['path']}")
@@ -48,8 +48,12 @@ def cmd_dates(library, args):
         else:
             folder = Path(args.which).expanduser().resolve()
             chosen = [row["id"] for row in waiting if Path(row["path"]).is_relative_to(folder)]
+            if not chosen and args.date != "ok":  # nothing waiting, so change the earlier answers
+                chosen = [row["id"] for row in library.db.execute(
+                    "SELECT id, path FROM files WHERE present AND user_date IS NOT NULL")
+                    if Path(row["path"]).is_relative_to(folder)]
         if not chosen:
-            raise UserError("No photos in that folder are waiting for a date.")
+            raise UserError("No photos in that folder are waiting for a date or have an answer to change.")
         if not args.date:
             raise UserError("Give a date as well, such as 2009-06-14, 2009-06, 2009 or 1980s, or 'ok' for the app's guess.")
         for form, precision in (("%Y-%m-%d", "day"), ("%Y-%m", "month"), ("%Y", "year"), ("%Ys", "decade")):

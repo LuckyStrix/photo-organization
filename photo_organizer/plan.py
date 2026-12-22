@@ -54,6 +54,10 @@ def suggest_events(library):
     for folder, rows in sorted(found.items()):
         if label := dates.folder_label(Path(folder).name):
             known = sorted(r["date"] for r in rows if r["date"] and not r["date_problem"])
+            named = dates.parse_folder(Path(folder).name)[0]
+            if named and named.precision == dates.YEAR and known and \
+                    not any(date[:4] == str(named.when.year) for date in known):
+                label = Path(folder).name  # the year isn't when these were taken, so it's part of the name
             result.append({"path": folder, "label": label, "photos": len(rows), "chosen": folder in chosen,
                            "first": known[0][:10] if known else None, "last": known[-1][:10] if known else None})
     return result

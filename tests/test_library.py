@@ -172,6 +172,23 @@ class Folders(LibraryTest):
         self.assertEqual(set(plan.make_plan(self.library).folders()), {"2010/2010-01-02 Lake Trip"})
 
 
+    def test_changing_an_answer_for_a_folder(self):
+        self.add("1957 Tractor/a.jpg")
+        self.add("other.jpg")
+        messy = self.messy.rename(self.root / "2012")
+        with Library(self.root / "tidy2") as library:
+            library.add_source(messy)
+            scan.scan(library)
+            folder = str(messy / "1957 Tractor")
+            for answer in ("2010", "2011"):
+                with contextlib.redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="utf-8")):
+                    self.assertEqual(main([str(library.folder), "dates", folder, answer]), 0)
+                answered = library.db.execute("SELECT date FROM files WHERE user_date IS NOT NULL").fetchall()
+                self.assertEqual([row["date"][:4] for row in answered], [answer])
+            [event] = plan.suggest_events(library)
+            self.assertEqual(event["label"], "1957 Tractor")  # the tractor's year stays in the name
+
+
 class Reporting(LibraryTest):
     def test_every_file_is_listed(self):
         self.add("a.jpg", taken="2010:01:02 03:04:05")
